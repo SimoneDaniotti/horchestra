@@ -11,6 +11,15 @@
   to call each member, how it receives work and when it reports back
   (`hire --call-when/--handoff/--reporting`, `onboard`). The agreement and a
   teammate roster go into the member's agent file; `status` lists them.
+- Antigravity (`agy`) members get their role profile like Claude members: a
+  generated `.agents/agents/horchestra-<role>/agent.md` with the team
+  context, ROLE.md, the role's own skills and CLAUDE.md, and the full
+  toolset. After a Herdr restart or on `reopen` their conversation is resumed
+  from team.toml (`agy --conversation`). Setup suggests Herdr's
+  `antigravity-cli` integration when `agy` is installed.
+- The orchestrator can be Antigravity too: `horchestra-team up --kind agy`
+  starts `agy --agent horchestra-orchestrator`, a generated custom agent
+  holding the orchestrator instructions, and resumes it after a restart.
 - Optional claude-mem memory for orchestrators: a new or restarted
   orchestrator asks the human once, `horchestra-team memory on|off` records
   the answer in team.toml, and members never load it.
