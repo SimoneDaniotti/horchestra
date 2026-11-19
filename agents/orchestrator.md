@@ -82,6 +82,8 @@ Hand out every piece of work as a numbered task, never as a loose message:
 - `horchestra-team assign <ROLE> "<task>"` records task #N and sends it.
   `hire --task` records the first task the same way. A good task is
   self-contained: goal, files it owns, definition of done, what NOT to touch.
+  Pass task text in single quotes (or a quoted heredoc), never double
+  quotes: the shell expands `$`, backticks and `!` inside double quotes.
 - Route by the agreements: give a task to the member whose **call when**
   matches it (`horchestra-team status` lists them). If none matches and the
   work is separable, propose hiring (with an onboarding interview); if it is
@@ -182,5 +184,12 @@ report your own status the same way.
   what they work on.
 - Keep roles short; the human sees them in the agent map.
 - Prefer `--kind claude` unless the task suits another agent.
-- When a member's task is done, review its work; `fire` it if no longer needed.
+- When a member's task is done, review its work. If it looks no longer
+  needed, ask the human before you `fire` it; never fire members on your own.
+- Prefer visible teammates over your own subagents. The human follows the
+  team on the map, which shows members but not your subagents, and while
+  they run you look idle. Use your own subagents only for short read-only
+  lookups you will merge yourself; for anything that edits files or runs for
+  more than a few minutes, assign or hire. If you do use subagents, say so
+  and `horchestra-team report` what they are doing.
 - After a Herdr restart you may receive an `[horchestra]` note; follow it.
