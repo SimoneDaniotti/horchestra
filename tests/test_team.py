@@ -1,4 +1,6 @@
 import argparse
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -212,6 +214,11 @@ class ValidationTest(unittest.TestCase):
         self.load('[[member]]\nrole = "qa"\nargs = ["--model", "opus"]\n')
         self.load('[[member]]\nrole = "qa"\nkind = "codex"\nargs = ["-c", "x=1"]\n')
 
+    def test_agy_reserved_flags(self):
+        self.assertRejected('[[member]]\nrole = "qa"\nkind = "agy"\nargs = ["--conversation", "x"]\n',
+                            "member[0] (qa).args")
+        self.load('[[member]]\nrole = "qa"\nkind = "agy"\nargs = ["--model", "flash"]\n')
+
 
 class ClaudeConfigDirTest(unittest.TestCase):
     def test_honours_claude_config_dir(self):
@@ -222,6 +229,67 @@ class ClaudeConfigDirTest(unittest.TestCase):
                 self.assertEqual(team.agent_file(), os.path.join(tmp, "agents", "orchestrator.md"))
                 self.assertTrue(team.session_on_disk("claude", "abc"))
                 self.assertFalse(team.session_on_disk("claude", "missing"))
+
+
+class AgyTest(unittest.TestCase):
+    def test_session_on_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            open(os.path.join(tmp, "abc.db"), "w").close()
+            with mock.patch.object(team, "AGY_CONVERSATIONS", tmp):
+                self.assertTrue(team.session_on_disk("agy", "abc"))
+                self.assertFalse(team.session_on_disk("agy", "missing"))
+
+    def test_resume_launch_keeps_the_profile_agent(self):
+        space = team.Space.__new__(team.Space)
+        space.team = make_team([{"role": "qa", "kind": "agy", "args": ["--model", "flash"]}])
+        space.entry = lambda role: space.team["member"][0]
+        space.root = "/work/shop"
+        with mock.patch.object(team, "load_profile"), \
+                mock.patch.object(team, "team_context", return_value="ctx"), \
+                mock.patch.object(team.roles, "agy_args", return_value=["--agent", "horchestra-qa"]), \
+                mock.patch.object(team, "STATE_DIR", "/tmp/state"):
+            args = team.resume_launch(space, "qa", "agy", "conv-1")
+        self.assertEqual(args, ["--conversation", "conv-1", "--agent", "horchestra-qa", "--model", "flash"])
+
+
+class AgyOrchestratorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.space = team.Space.__new__(team.Space)
+        self.space.root = self.tmp.name
+        self.space.team_file = os.path.join(self.tmp.name, "team.toml")
+        self.space.team = make_team([])
+        self.space.team["orchestrator"].update(kind="agy", args=["--model", "pro"])
+
+    def test_protocol_becomes_a_custom_agent(self):
+        with mock.patch.object(team, "STATE_DIR", self.tmp.name):
+            args = team.orchestrator_args(self.space, self.space.team)
+        self.assertEqual(args[:3], ["--agent", "horchestra-orchestrator", "--settings"])
+        self.assertEqual(args[-2:], ["--model", "pro"])
+        path = os.path.join(self.tmp.name, ".agents", "agents", "horchestra-orchestrator", "agent.md")
+        with open(path) as fh:
+            agent = fh.read()
+        self.assertIn("horchestra-team scan", agent)
+        self.assertIn(self.space.team_file, agent)
+        self.assertNotIn("claude --agent orchestrator", agent)  # frontmatter dropped
+
+    def test_resume_keeps_the_agent(self):
+        self.space.entry = lambda role: self.space.team["orchestrator"]
+        with mock.patch.object(team, "STATE_DIR", self.tmp.name):
+            args = team.resume_launch(self.space, team.ORCHESTRATOR, "agy", "conv-9")
+        self.assertEqual(args[:4], ["--conversation", "conv-9", "--agent", "horchestra-orchestrator"])
+
+    def test_memory_question_is_skipped(self):
+        out = io.StringIO()
+        with mock.patch.object(team, "resolve_space", lambda *_a, **_k: (self.space, {})), \
+                contextlib.redirect_stdout(out):
+            team.cmd_memory(argparse.Namespace(file=None, choice=None))
+        self.assertIn("not available for this agy orchestrator", out.getvalue())
+
+    def test_herdr_antigravity_name_maps_to_agy(self):
+        self.assertEqual(team.kind_of({"agent": "antigravity"}), "agy")
+        self.assertEqual(team.kind_of({"agent": "codex"}), "codex")
 
 
 class StateDirTestCase(unittest.TestCase):
@@ -443,6 +511,8 @@ class ReapplyTest(unittest.TestCase):
         self.assertFalse(team.needs_reapply(self.space("term_new"), {"role": "slides"}, st))
         codex = dict(member, kind="codex")
         self.assertFalse(team.needs_reapply(self.space("term_new"), codex, st))
+        # An agy conversation keeps its agent across a resume.
+        self.assertFalse(team.needs_reapply(self.space("term_new"), dict(member, kind="agy"), st))
 
 
 def make_team(members, orch_session=None):

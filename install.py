@@ -18,6 +18,7 @@ writes) personal settings such as notifications.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -313,9 +314,12 @@ def check_integrations(report):
                              text=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
         return
+    wanted = {"claude", "codex"}
+    if shutil.which("agy"):
+        wanted.add("antigravity-cli")  # reports agy conversation ids, for resume
     for line in out.splitlines():
         name = line.split(":", 1)[0].strip()
-        if name in ("claude", "codex") and ("outdated" in line or "not installed" in line):
+        if name in wanted and ("outdated" in line or "not installed" in line):
             report(f"ADVICE   {line.strip()} -> run `herdr integration install {name}` "
                    "so Herdr can resume its sessions after a restart")
 

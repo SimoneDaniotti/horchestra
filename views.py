@@ -11,6 +11,7 @@ KINDS = {
     "codex": ("◆", "kind:codex"),
     "gemini": ("✦", "kind:gemini"),
     "agy": ("✦", "kind:gemini"),
+    "antigravity": ("✦", "kind:gemini"),
     "pi": ("π", "kind:pi"),
     "omp": ("π", "kind:pi"),
     "opencode": ("◇", "kind:other"),

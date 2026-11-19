@@ -773,10 +773,11 @@ class TeamRenderingTest(FixtureTestCase):
 class IntegrationStatusShapeTest(unittest.TestCase):
     """install.check_integrations parses `herdr integration status` text."""
 
-    def run_check(self, text):
+    def run_check(self, text, agy=None):
         reports = []
         done = subprocess.CompletedProcess(["herdr"], 0, text, "")
-        with mock.patch.object(install.subprocess, "run", return_value=done):
+        with mock.patch.object(install.subprocess, "run", return_value=done), \
+                mock.patch.object(install.shutil, "which", return_value=agy):
             install.check_integrations(reports.append)
         return reports
 
@@ -797,6 +798,16 @@ class IntegrationStatusShapeTest(unittest.TestCase):
         reports = self.run_check(text)
         self.assertEqual(len(reports), 1)
         self.assertIn("herdr integration install claude", reports[0])
+
+    def test_antigravity_integration_is_advised_only_when_agy_is_installed(self):
+        text = fixture("integration_status.txt")
+        if "antigravity-cli" not in text:
+            text += "antigravity-cli: not installed (/home/u/.gemini/config/hooks/herdr-agent-state.sh)\n"
+        text = re.sub(r"^antigravity-cli: current.*$", "antigravity-cli: not installed (x)", text, flags=re.M)
+        self.assertEqual(self.run_check(text), [])
+        reports = self.run_check(text, agy="/usr/local/bin/agy")
+        self.assertEqual(len(reports), 1)
+        self.assertIn("herdr integration install antigravity-cli", reports[0])
 
 
 # ---- error responses -----------------------------------------------------------

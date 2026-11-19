@@ -75,6 +75,43 @@ class LaunchTest(unittest.TestCase):
             self.assertEqual(settings["permissions"]["deny"], ["Skill(sql-helper)"])
             self.assertEqual(settings["env"]["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"], "1")
 
+    def test_agy_args_write_custom_agent(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = make_role(root, "slides", text="Codeword TULIP.", skills=["deck-style"])
+            with open(os.path.join(folder, "CLAUDE.md"), "w") as fh:
+                fh.write("Role memory.\n")
+            profile = roles.load(root, {}, {"role": "slides", "deny_skills": ["sql-helper"]})
+            with tempfile.TemporaryDirectory() as state:
+                args = roles.agy_args(root, state, "proj-slides", profile, "You are on a team.")
+                self.assertEqual(args[:3], ["--agent", "horchestra-slides", "--settings"])
+                with open(args[3]) as fh:
+                    self.assertEqual(json.load(fh)["permissions"]["allow"], ["command(horchestra-team)"])
+            with open(os.path.join(root, ".agents", "agents", "horchestra-slides", "agent.md")) as fh:
+                agent = fh.read()
+            front, body = agent.split("\n---\n", 1)
+            for expected in ("name: horchestra-slides", "mainAgent: true", "subagent: false",
+                             "edit_file", "run_command",
+                             json.dumps(os.path.join(folder, ".claude", "skills", "deck-style")),
+                             json.dumps(os.path.join(folder, "CLAUDE.md"))):
+                self.assertIn(expected, front)
+            self.assertIn("# horchestra-slides", body)  # agy reads the prompt under an H1
+            for expected in ("Codeword TULIP.", "`deck-style`", "`sql-helper`", "You are on a team."):
+                self.assertIn(expected, body)
+            self.assertNotIn("Skill tool", body)
+
+    def test_agy_refuses_to_overwrite_users_own_agent(self):
+        with tempfile.TemporaryDirectory() as root:
+            make_role(root, "slides")
+            path = os.path.join(root, ".agents", "agents", "horchestra-slides", "agent.md")
+            os.makedirs(os.path.dirname(path))
+            with open(path, "w") as fh:
+                fh.write("---\nname: horchestra-slides\n---\n# Mine\n")
+            profile = roles.load(root, {}, {"role": "slides"})
+            with self.assertRaises(roles.RoleError):
+                roles.agy_args(root, root, "k", profile, "ctx")
+            with open(path) as fh:
+                self.assertIn("# Mine", fh.read())
+
     def test_refuses_to_overwrite_users_own_agent_file(self):
         with tempfile.TemporaryDirectory() as root:
             make_role(root, "slides")

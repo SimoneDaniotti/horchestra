@@ -72,6 +72,7 @@ def _state_dir():
 
 
 STATE_DIR = _state_dir()
+AGY_CONVERSATIONS = os.path.expanduser("~/.gemini/antigravity-cli/conversations")
 REGISTRY = os.path.join(STATE_DIR, "teams.json")
 TERMINALS = os.path.join(STATE_DIR, "terminals.json")
 
@@ -87,6 +88,13 @@ RESERVED_CLAUDE_FLAGS = frozenset({
     "--system-prompt-snapshot", "--name", "-n", "--append-system-prompt",
     "--append-system-prompt-file", "--system-prompt", "--system-prompt-file",
 })
+# Antigravity flags Horchestra sets itself for an agy member.
+RESERVED_AGY_FLAGS = frozenset({"--agent", "--settings", "--conversation", "--continue", "-c"})
+# Kinds whose role profile is applied at launch (a generated agent file), not
+# pasted into their first message.
+PROFILE_KINDS = ("claude", "agy")
+# Kinds whose recorded conversation Horchestra can resume itself.
+RESUMABLE_KINDS = ("claude", "codex", "agy")
 STRING_FIELDS = ("role", "kind", "task", "session", "cwd", "profile", "reports_to", "brief",
                  "call_when", "handoff", "reporting", "agent_name", "memory")
 # Onboarding agreements: (team.toml key, how the member's instructions phrase it).
@@ -209,8 +217,8 @@ def validate_entry(team, entry, root, where):
         if os.path.isabs(cwd) or os.path.commonpath([inside, base]) != base:
             raise TeamError(f"{where}.cwd must be a folder inside {root} (relative to team.toml)")
     kind = entry.get("kind") or team.get("default_kind", "claude")
-    if kind == "claude":
-        clash = reserved_args(entry.get("args") or [])
+    if kind in PROFILE_KINDS:
+        clash = reserved_args(entry.get("args") or [], kind)
         if clash:
             raise TeamError(f"{where}.args: {', '.join(clash)} is set by Horchestra itself; "
                             "remove it (use a role profile for instructions and skill rules)")
@@ -223,9 +231,10 @@ def _check_strings(value, where, allow_one=True):
         raise TeamError(f"{where} must be a list of strings")
 
 
-def reserved_args(args):
-    """User args that would override a Claude flag Horchestra sets (flag or flag=value)."""
-    return [a for a in args if isinstance(a, str) and a.split("=", 1)[0] in RESERVED_CLAUDE_FLAGS]
+def reserved_args(args, kind="claude"):
+    """User args that would override a flag Horchestra sets (flag or flag=value)."""
+    reserved = RESERVED_AGY_FLAGS if kind == "agy" else RESERVED_CLAUDE_FLAGS
+    return [a for a in args if isinstance(a, str) and a.split("=", 1)[0] in reserved]
 
 
 def _value(value):
@@ -414,6 +423,12 @@ class Space:
         if not project[:1].isalpha():
             project = "t" + project
         return project[: 32 - len(suffix)] + suffix
+
+
+def kind_of(pane):
+    """The `--kind` that starts the agent in `pane` (Herdr may say "antigravity")."""
+    agent = pane.get("agent")
+    return "agy" if agent in ("antigravity", "antigravity-cli", "antigravity_cli") else agent
 
 
 def session_of(pane):
@@ -818,6 +833,13 @@ def orchestrator_args(space, team):
     kind = orch.get("kind", "claude")
     args = [str(a) for a in orch.get("args", [])]
     protocol = orchestrator_protocol(space, team)
+    if kind == "agy":
+        # A custom agent carries the protocol; `agy --conversation` keeps it.
+        try:
+            return roles.agy_orchestrator_args(space.root, STATE_DIR, space.agent_name(ORCHESTRATOR),
+                                               protocol) + args
+        except roles.RoleError as exc:
+            raise TeamError(str(exc)) from exc
     if kind == "claude":
         args = orchestrator_settings(space, team) + args
     if kind == "claude" and os.path.isfile(agent_file()):
@@ -847,7 +869,7 @@ def start_orchestrator(space, team, near_pane):
                          "--cwd", space.root, "--focus")["pane"]["pane_id"]
     hc.call("pane", "rename", target, LABEL_PREFIX + ORCHESTRATOR)
     start_agent(space.agent_name(ORCHESTRATOR), kind, target, args)
-    if kind != "claude":
+    if kind not in PROFILE_KINDS:
         prompt(target, protocol)
     pane = wait_for_session(space, target)
     record_started(space, ORCHESTRATOR, pane)
@@ -894,7 +916,7 @@ def spawn_member(space, team, member, task=None):
     kind = member.get("kind") or team.get("default_kind", "claude")
     profile = load_profile(space, member)
     args = member_args(space, member, profile)
-    if kind == "claude":
+    if kind in PROFILE_KINDS:
         brief = member_brief(member, task)
         # Its team context and profile live in launch flags; restore re-applies them.
         member["profile_applied"] = True
@@ -912,6 +934,12 @@ def member_args(space, member, profile):
     """Launch args for a member (before any resume args)."""
     args = [str(a) for a in member.get("args", [])]
     kind = member.get("kind") or space.team.get("default_kind", "claude")
+    if kind == "agy":
+        try:
+            return roles.agy_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile,
+                                  team_context(space, member["role"])) + args
+        except roles.RoleError as exc:
+            raise TeamError(str(exc)) from exc
     if kind != "claude":
         return args
     # Profile -> session agent (+ role skills dir, deny settings). --add-dir is
@@ -960,6 +988,9 @@ def respawn(space, role, force=False, log=print):
     if not pane.get("agent"):
         raise TeamError(f"{role} has no running agent to respawn; use `sync` to start it")
     kind = entry.get("kind") or space.team.get("default_kind", "claude")
+    if kind == "agy":
+        raise TeamError(f"an Antigravity conversation keeps the profile it started with, so respawn "
+                        f"cannot apply one; fire and re-hire {role} to start it with its profile")
     if kind != "claude" or pane.get("agent") != "claude":
         raise TeamError(f"{role} is not a Claude agent; respawn only supports Claude")
     session = session_of(pane) or entry.get("session")
@@ -1159,7 +1190,8 @@ def profile_line(space, member):
     except roles.RoleError as exc:
         line = f"profile error: {exc}"
     if member.get("adopted") and line != "no profile":
-        line += " · not applied: respawn"
+        kind = member.get("kind") or space.team.get("default_kind", "claude")
+        line += " · not applied: " + ("re-hire" if kind == "agy" else "respawn")
     return line[:80]
 
 
@@ -1417,7 +1449,7 @@ def resumable(space, role, running):
     kind = entry.get("kind") or space.team.get("default_kind", "claude")
     session = entry.get("session")
     pane = space.pane(role)
-    if kind not in ("claude", "codex") or not session or session in running:
+    if kind not in RESUMABLE_KINDS or not session or session in running:
         return None
     if not pane or pane.get("agent") or pane.get("label") != LABEL_PREFIX + role:
         return None
@@ -1445,7 +1477,7 @@ def resume_from_record(space, role, log=print):
     space.refresh()
     remember_name(space, role, space.agent_name(role))
     entry = space.entry(role)
-    if role != ORCHESTRATOR and kind == "claude":
+    if role != ORCHESTRATOR and kind in PROFILE_KINDS:
         entry["profile_applied"] = True
         save(space.team_file, space.team)
     return True
@@ -1591,6 +1623,16 @@ def cmd_up(args):
     space, pane = resolve_space(args.file, create=True)
     orch = space.pane(ORCHESTRATOR)
     needs_start = orch is None or not orch.get("agent")
+    if getattr(args, "kind", None) and args.kind != space.team["orchestrator"].get("kind", "claude"):
+        if not needs_start:
+            raise TeamError(f"the orchestrator is already running in {orch['pane_id']}; "
+                            "quit it first to switch its kind")
+        # A new kind starts a new conversation.
+        space.team["orchestrator"] = {k: v for k, v in space.team["orchestrator"].items()
+                                      if k not in ("session", "agent_name", "memory")}
+        space.team["orchestrator"]["kind"] = args.kind
+        validate(space.team, space.root, space.team_file)
+        save(space.team_file, space.team)
     if (needs_start and not os.environ.get("HERDR_PLUGIN_ID") and not os.environ.get("HORCHESTRA_DETACHED")
             and pane.get("pane_id") and not pane.get("agent") and (orch is None or orch["pane_id"] == pane["pane_id"])):
         # Run from the very shell the orchestrator should take over: that
@@ -1612,6 +1654,8 @@ def detach_up(args, space):
     argv = [sys.executable, os.path.realpath(__file__), "--file", space.team_file, "up"]
     if args.no_map:
         argv.append("--no-map")
+    if getattr(args, "kind", None):
+        argv += ["--kind", args.kind]
     with open(log_path, "a") as log:
         subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          start_new_session=True, env={**os.environ, "HORCHESTRA_DETACHED": "1"})
@@ -1631,7 +1675,7 @@ def cmd_adopt(args):
         raise TeamError(f"pane {args.pane} has no running agent; use `hire` instead")
     if any(m["role"].lower() == args.role.lower() for m in team["member"]):
         raise TeamError(f"{args.role} is already on the team")
-    member = {"role": args.role, "kind": pane["agent"], "adopted": True,
+    member = {"role": args.role, "kind": kind_of(pane), "adopted": True,
               "task": args.task or "(adopted with its existing conversation)"}
     if args.reports_to:
         member["reports_to"] = args.reports_to
@@ -1658,7 +1702,7 @@ def cmd_init(args):
         if current.get("agent"):
             raise TeamError(f"this space already has a live orchestrator in pane {current['pane_id']}")
         hc.call_quiet("pane", "rename", current["pane_id"], "--clear")  # stale label
-    team["orchestrator"]["kind"] = me["agent"]
+    team["orchestrator"]["kind"] = kind_of(me)
     team["orchestrator"].pop("session", None)
     if session_of(me):
         team["orchestrator"]["session"] = session_of(me)
@@ -1803,6 +1847,8 @@ def session_on_disk(kind, session):
     if kind == "codex":
         pattern = os.path.expanduser(f"~/.codex/sessions/**/*{session}*.jsonl")
         return bool(glob.glob(pattern, recursive=True))
+    if kind == "agy":
+        return os.path.isfile(os.path.join(AGY_CONVERSATIONS, f"{os.path.basename(session)}.db"))
     return False
 
 
@@ -1813,6 +1859,12 @@ def resume_launch(space, role, kind, session):
         launch = (orchestrator_args(space, space.team) if role == ORCHESTRATOR
                   else member_args(space, entry, load_profile(space, entry)))
         return ["--resume", session, "--system-prompt-snapshot", "off", *launch]
+    if kind == "agy":
+        # The conversation keeps the agent it started with; --agent only
+        # matters if that agent file was removed in the meantime.
+        launch = (orchestrator_args(space, space.team) if role == ORCHESTRATOR
+                  else member_args(space, entry, load_profile(space, entry)))
+        return ["--conversation", session, *launch]
     # codex resume [OPTIONS] [SESSION_ID]
     return ["resume", *[str(a) for a in entry.get("args", [])], session]
 
@@ -1878,7 +1930,7 @@ def cmd_reopen(args):
                                   "--cwd", cwd)["root_pane"]["pane_id"]
             hc.call("pane", "rename", pane_id, LABEL_PREFIX + role)
             session = entry.get("session")
-            if session and kind in ("claude", "codex") and session_on_disk(kind, session):
+            if session and kind in RESUMABLE_KINDS and session_on_disk(kind, session):
                 print(f"  {role}: resuming its conversation…")
                 start_agent(space.agent_name(role), kind, pane_id, resume_launch(space, role, kind, session))
                 resumed.append(role)
@@ -1918,6 +1970,11 @@ def cmd_memory(args):
     orch = space.team["orchestrator"]
     current = orch.get("memory")
     installed = memory_installed()
+    kind = orch.get("kind", "claude")
+    if args.choice is None and kind != "claude":
+        print(f"claude-mem memory: not available for this {kind} orchestrator (Claude only); "
+              "nothing to ask the human")
+        return
     if args.choice is None:
         chosen = {"on": "on", "off": "off"}.get(current, "not chosen yet (ask the human)")
         print(f"claude-mem memory for the orchestrator: {chosen}; "
@@ -1986,9 +2043,10 @@ def cmd_hire(args):
             member[key] = getattr(args, key)
     validate_entry(team, member, space.root, f"hire {args.role}")
     load_profile(space, member)  # fail before touching team.toml
-    if member["kind"] == "claude":
+    if member["kind"] in PROFILE_KINDS:
+        check = roles.check_agy_agent_file if member["kind"] == "agy" else roles.check_agent_file
         try:
-            roles.check_agent_file(space.root, args.role)
+            check(space.root, args.role)
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
     before = dump(team)
@@ -2316,6 +2374,7 @@ def main(argv=None):
 
     up = sub.add_parser("up", help="create team.toml if needed, start the orchestrator, open the map")
     up.add_argument("--no-map", action="store_true")
+    up.add_argument("--kind", help="agent kind for the orchestrator (default: team.toml's, else claude)")
     up.set_defaults(func=cmd_up)
 
     sub.add_parser("init", help="register the calling agent as this space's orchestrator").set_defaults(func=cmd_init)
