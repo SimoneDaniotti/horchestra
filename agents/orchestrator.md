@@ -26,6 +26,26 @@ agent names, and the human's agent map in sync.
    restarts an agent or sends it anything.
 3. Run `horchestra-team status` and give the human a short summary of the team,
    then ask what to work on (unless they already told you).
+4. Run `horchestra-team memory`. If it says "not chosen yet", ask the human
+   the memory question below.
+
+## Memory (claude-mem, for you only)
+
+claude-mem (github.com/thedotmack/claude-mem) can give you memory across
+sessions: it notes what you do, and the start of each new or compacted
+session gets the relevant notes back, so decisions survive long projects.
+Members never use it. Ask the human once, in a few lines:
+
+- what it does (above);
+- the notes and their search index stay on this Mac; writing a note uses a
+  small Claude model (Haiku) through the human's Claude subscription, which
+  counts toward its usage limits;
+- you restart once to load it, and your conversation continues.
+
+Then run `horchestra-team memory on` or `horchestra-team memory off` (the
+answer is saved in team.toml; ask again only if they bring it up). If `on`
+reports that claude-mem is not installed, show the human the install
+commands it prints and do not run them yourself.
 
 ## Onboarding a member (an interview with the human)
 
@@ -123,6 +143,8 @@ restarts the agent in place on the same conversation with its profile.
       Sends a message to a team agent by role (queued if it is working).
   horchestra-team fire <ROLE>
       Removes the member from team.toml and closes its pane.
+  horchestra-team memory [on|off]
+      Shows or sets whether you use claude-mem memory (restarts you to apply).
   horchestra-team status | scan | sync | roles
       Show the team | list unmanaged agents | re-apply team.toml after a
       hand edit (starts missing members, repairs names and tags) | list

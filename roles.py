@@ -287,21 +287,31 @@ def _remove_legacy_agent(agents_dir, slug):
         os.remove(path)
 
 
-def settings_for(profile):
-    """Per-session settings, or None when nothing needs overriding."""
+def settings_for(profile, plugins=None):
+    """Per-session settings, or None when nothing needs overriding.
+
+    `plugins` ({"name@marketplace": bool}) switches Claude Code plugins on or
+    off for this session only, whatever the human's own settings say.
+    """
     settings = {}
     if profile.folder:
         # Load CLAUDE.md / rules from the --add-dir profile folder too.
         settings["env"] = {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}
     if profile.all_denied:
         settings["permissions"] = {"deny": [f"Skill({p})" for p in profile.all_denied]}
+    if plugins:
+        settings["enabledPlugins"] = dict(plugins)
     return settings or None
 
 
-def write_settings(state_dir, key, profile):
-    settings = settings_for(profile)
+def write_settings(state_dir, key, profile, plugins=None):
+    settings = settings_for(profile, plugins)
     if settings is None:
         return None
+    return write_settings_file(state_dir, key, settings)
+
+
+def write_settings_file(state_dir, key, settings):
     folder = os.path.join(state_dir, "settings")
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, re.sub(r"[^A-Za-z0-9_.-]", "-", key) + ".json")
@@ -309,10 +319,10 @@ def write_settings(state_dir, key, profile):
     return path
 
 
-def claude_args(team_root, state_dir, key, profile, team_context):
+def claude_args(team_root, state_dir, key, profile, team_context, plugins=None):
     """Launch args for a Claude member (before any user `args`)."""
     args = ["--agent", write_agent_file(team_root, profile, team_context)]
-    settings = write_settings(state_dir, key, profile)
+    settings = write_settings(state_dir, key, profile, plugins)
     if settings:
         args += ["--settings", settings]
     if profile.folder:

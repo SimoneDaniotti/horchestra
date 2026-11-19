@@ -375,6 +375,29 @@ the rest. Both follow `[ui.toast]` in Herdr's config, which is off by default:
 delivery = "system"   # or "herdr" for in-app toasts
 ```
 
+### Memory for the orchestrator (optional)
+
+[claude-mem](https://github.com/thedotmack/claude-mem) gives an agent memory
+across sessions: it notes what the agent does and hands the relevant notes
+back when a new or compacted session starts. Horchestra offers it to
+orchestrators only. A new orchestrator, or one restarted before you chose,
+asks you once; the answer is saved as `memory = "on"` or `"off"` under
+`[orchestrator]` in team.toml. Members never load it.
+
+Install it once yourself, kept on your Mac and off by default:
+
+```bash
+DO_NOT_TRACK=1 npx claude-mem install --ide claude-code --provider claude --no-auto-start
+npx claude-mem telemetry disable
+claude plugin disable claude-mem@thedotmack   # Horchestra turns it on per orchestrator
+```
+
+With `--provider claude` there is no claude-mem account: notes and their
+search index stay on your Mac, and each note is written by Haiku through your
+Claude subscription (it counts toward your usage limits). `horchestra-team
+memory [on|off]` shows or changes the choice; switching restarts the
+orchestrator, and its conversation continues.
+
 ### After a Herdr restart
 
 Herdr resumes the agents' conversations itself when its Claude/Codex

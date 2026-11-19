@@ -11,6 +11,9 @@
   to call each member, how it receives work and when it reports back
   (`hire --call-when/--handoff/--reporting`, `onboard`). The agreement and a
   teammate roster go into the member's agent file; `status` lists them.
+- Optional claude-mem memory for orchestrators: a new or restarted
+  orchestrator asks the human once, `horchestra-team memory on|off` records
+  the answer in team.toml, and members never load it.
 
 Fixed:
 

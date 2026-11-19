@@ -44,6 +44,18 @@ READY_WAIT_MS = 300000
 RESTORE_SECONDS = 1800
 IDLE_TEAM_SECONDS = 300
 LEGACY_STATE_DIR = os.path.expanduser("~/.local/state/herdr-agent-map")
+# claude-mem (github.com/thedotmack/claude-mem): optional memory across
+# sessions, for the orchestrator only. Each orchestrator's human chooses once
+# ([orchestrator] memory = "on" | "off"); members never load it.
+MEMORY_PLUGIN = "claude-mem@thedotmack"
+MEMORY_CHOICES = ("on", "off")
+MEMORY_INSTALL = (
+    "claude-mem is not installed. The human installs it once, in a terminal outside the agents:\n"
+    "  DO_NOT_TRACK=1 npx claude-mem install --ide claude-code --provider claude --no-auto-start\n"
+    "  npx claude-mem telemetry disable\n"
+    "  claude plugin disable claude-mem@thedotmack   # off by default; Horchestra turns it on per orchestrator\n"
+    "then runs `horchestra-team memory on` again."
+)
 
 
 def _state_dir():
@@ -76,7 +88,7 @@ RESERVED_CLAUDE_FLAGS = frozenset({
     "--append-system-prompt-file", "--system-prompt", "--system-prompt-file",
 })
 STRING_FIELDS = ("role", "kind", "task", "session", "cwd", "profile", "reports_to", "brief",
-                 "call_when", "handoff", "reporting", "agent_name")
+                 "call_when", "handoff", "reporting", "agent_name", "memory")
 # Onboarding agreements: (team.toml key, how the member's instructions phrase it).
 ONBOARDING = (
     ("call_when", "The orchestrator brings you in for"),
@@ -181,6 +193,8 @@ def validate_entry(team, entry, root, where):
     for key in STRING_FIELDS:
         if key in entry and not isinstance(entry[key], str):
             raise TeamError(f"{where}.{key} must be a string")
+    if entry.get("memory") not in (None, *MEMORY_CHOICES):
+        raise TeamError(f"{where}.memory must be one of {', '.join(MEMORY_CHOICES)}")
     if isinstance(entry.get("args"), str):
         entry["args"] = [entry["args"]]  # one string is one argument
     if "args" in entry:
@@ -758,12 +772,54 @@ def orchestrator_protocol(space, team):
     return text + (f"\nProject brief from the human:\n{brief}\n" if brief else "")
 
 
+def claude_config_dir():
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+
+
+def memory_installed():
+    """Whether Claude Code has the claude-mem plugin installed."""
+    path = os.path.join(claude_config_dir(), "plugins", "installed_plugins.json")
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    plugins = data.get("plugins") if isinstance(data, dict) else None
+    return isinstance(plugins, dict) and MEMORY_PLUGIN in plugins
+
+
+def memory_plugins(on):
+    """enabledPlugins for one session: claude-mem on or off, once installed."""
+    return {MEMORY_PLUGIN: bool(on)} if memory_installed() else None
+
+
+def orchestrator_settings(space, team):
+    """--settings args for the orchestrator ([] when there is nothing to set)."""
+    plugins = memory_plugins(team["orchestrator"].get("memory") == "on")
+    if not plugins:
+        return []
+    path = roles.write_settings_file(STATE_DIR, space.agent_name(ORCHESTRATOR), {"enabledPlugins": plugins})
+    return ["--settings", path]
+
+
+def memory_note(space):
+    """Asks the orchestrator to put the memory question to the human, until answered."""
+    orch = space.team["orchestrator"]
+    if orch.get("kind", "claude") != "claude" or orch.get("memory") in MEMORY_CHOICES:
+        return ""
+    return ("The human has not chosen yet whether you use claude-mem memory: ask them now "
+            "(see \"Memory\" in your instructions) and record the answer with "
+            "`horchestra-team memory on` or `horchestra-team memory off`. ")
+
+
 def orchestrator_args(space, team):
     """Launch args for the orchestrator (before any resume args)."""
     orch = team["orchestrator"]
     kind = orch.get("kind", "claude")
     args = [str(a) for a in orch.get("args", [])]
     protocol = orchestrator_protocol(space, team)
+    if kind == "claude":
+        args = orchestrator_settings(space, team) + args
     if kind == "claude" and os.path.isfile(agent_file()):
         # The installed session agent carries the protocol, and
         # `claude --resume` keeps it.
@@ -862,7 +918,8 @@ def member_args(space, member, profile):
     # variadic, so the user's args (flags) follow it.
     context = team_context(space, member["role"])
     try:
-        launch = roles.claude_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile, context)
+        launch = roles.claude_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile, context,
+                                   plugins=memory_plugins(False))
     except roles.RoleError as exc:
         # e.g. the user's own .claude/agents/horchestra-<role>.md is in the way.
         raise TeamError(str(exc)) from exc
@@ -1432,6 +1489,7 @@ def finish_restore(space, live, st, log=print):
     if reapplied:
         note += f"Role profiles were re-applied to: {', '.join(reapplied)}. "
     note += open_tasks_note(space)
+    note += memory_note(space)
     if failed:
         note += (f"Could not re-apply role profiles to: {', '.join(failed)} (they run "
                  "without their role instructions and skill rules; try "
@@ -1848,9 +1906,38 @@ def cmd_reopen(args):
         if failed:
             note += f"Could not start: {', '.join(failed)}. "
         note += open_tasks_note(space)
+        note += memory_note(space)
         note += "Run `horchestra-team status` before continuing."
         deliver(orch["pane_id"], note)
     print(f"done: resumed {len(resumed)}, fresh {len(fresh)}, failed {len(failed)}")
+
+
+def cmd_memory(args):
+    """Show or choose whether this team's orchestrator uses claude-mem."""
+    space, _ = resolve_space(args.file)
+    orch = space.team["orchestrator"]
+    current = orch.get("memory")
+    installed = memory_installed()
+    if args.choice is None:
+        chosen = {"on": "on", "off": "off"}.get(current, "not chosen yet (ask the human)")
+        print(f"claude-mem memory for the orchestrator: {chosen}; "
+              f"{'installed' if installed else 'not installed'}")
+        return
+    if orch.get("kind", "claude") != "claude":
+        raise TeamError("claude-mem memory is only for a Claude orchestrator")
+    if args.choice == "on" and not installed:
+        raise TeamError(MEMORY_INSTALL)
+    orch["memory"] = args.choice
+    save(space.team_file, space.team)
+    print(f"claude-mem memory for the orchestrator: {args.choice} (saved in {TEAM_FILE})")
+    pane = space.pane(ORCHESTRATOR)
+    if (current == "on") == (args.choice == "on") or not installed:
+        return
+    if not pane or not pane.get("agent"):
+        print("it applies when the orchestrator next starts")
+        return
+    # Plugins load at startup: restart the orchestrator; its conversation continues.
+    cmd_respawn(argparse.Namespace(file=space.team_file, role=ORCHESTRATOR, all=False, force=True))
 
 
 def cmd_forget(args):
@@ -2244,6 +2331,9 @@ def main(argv=None):
     resp.add_argument("--force", action="store_true", help="even if it is working")
     resp.set_defaults(func=cmd_respawn)
     sub.add_parser("status", help="show the team").set_defaults(func=cmd_status)
+    memory = sub.add_parser("memory", help="show or choose claude-mem memory for the orchestrator")
+    memory.add_argument("choice", nargs="?", choices=MEMORY_CHOICES)
+    memory.set_defaults(func=cmd_memory)
     sub.add_parser("forget", help="stop restoring this team after Herdr restarts").set_defaults(func=cmd_forget)
     message = sub.add_parser("message", help="send a message to a team agent by role, e.g. orchestrator")
     message.add_argument("role")
