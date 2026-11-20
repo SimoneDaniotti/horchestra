@@ -29,6 +29,7 @@ import kit  # noqa: E402
 import outbox  # noqa: E402
 import roles  # noqa: E402
 import tasks  # noqa: E402
+import worktree  # noqa: E402
 
 try:
     import tomllib
@@ -130,7 +131,14 @@ class TeamError(Exception):
 
 
 def find_team_file(start):
-    """Walk up from `start` looking for team.toml."""
+    """Walk up from `start` looking for team.toml.
+
+    A member's git worktree holds its own copy of a tracked team.toml, so
+    from inside `<project>/.worktrees/` the project's own file wins.
+    """
+    owner = worktree.owner_root(start)
+    if owner and os.path.isfile(os.path.join(owner, TEAM_FILE)):
+        return os.path.join(owner, TEAM_FILE)
     path = os.path.abspath(start)
     while True:
         candidate = os.path.join(path, TEAM_FILE)
@@ -206,6 +214,8 @@ def validate(team, root, path="team.toml"):
     for key in ("git_guard",):
         if key in team and not isinstance(team[key], bool):
             raise TeamError(f"{path}: {key} must be true or false")
+    if "integration_branch" in team and not isinstance(team["integration_branch"], str):
+        raise TeamError(f"{path}: integration_branch must be a string")
     if "name_tabs" in team and not isinstance(team["name_tabs"], bool):
         raise TeamError(f"{path}: name_tabs must be true or false")
     if "kit" in team and not isinstance(team["kit"], bool):
@@ -222,6 +232,8 @@ def validate_entry(team, entry, root, where):
     for key in STRING_FIELDS:
         if key in entry and not isinstance(entry[key], str):
             raise TeamError(f"{where}.{key} must be a string")
+    if "worktree" in entry and not isinstance(entry["worktree"], bool):
+        raise TeamError(f"{where}.worktree must be true or false")
     if entry.get("repo_setup") not in (None, "declined"):
         raise TeamError(f"{where}.repo_setup must be \"declined\" when set")
     if entry.get("memory") not in (None, *MEMORY_CHOICES):
@@ -730,6 +742,14 @@ def team_context(space, role):
     if agreed:
         text += "\n\nAgreed when you were onboarded (follow these):\n" + "\n".join(
             f"- {a}" for a in agreed) + "\n\n"
+    if entry.get("worktree"):
+        into = integration_branch(space) or "the integration branch"
+        text += (f"\n\nYou work in your own git worktree, {worktree.rel_path(role)}, on branch "
+                 f"`{worktree.branch_for(role)}`; the team's integration branch is `{into}`. Commit "
+                 "your work there in small commits (put the issue number in the message when there is "
+                 f"one). Before you report a task done, run `git merge {into}`, resolve any conflicts, "
+                 "run the tests, and commit. Never switch branches and never edit the main checkout; "
+                 "the orchestrator reviews your branch and merges it.\n\n")
     if git_guard_on(space.team):
         text += ("Git: commit freely, but never push, `reset --hard`, `clean -f`, delete branches or "
                  "discard changes; the orchestrator merges and pushes (Horchestra blocks these "
@@ -966,9 +986,27 @@ def git_guard_on(team):
     return team.get("git_guard", True) is not False
 
 
+def integration_branch(space):
+    """The branch member worktrees start from and merge into."""
+    return space.team.get("integration_branch") or worktree.current_branch(space.root)
+
+
+def member_cwd(space, member):
+    """A member's working folder; creates its git worktree when it has one."""
+    if member.get("worktree"):
+        base = integration_branch(space)
+        if not base:
+            raise TeamError("set an integration branch first: `horchestra-team integration <branch>`")
+        try:
+            return worktree.ensure(space.root, member["role"], base)
+        except worktree.WorktreeError as exc:
+            raise TeamError(f"{member['role']}: {exc}") from exc
+    return os.path.join(space.root, member.get("cwd", "")) if member.get("cwd") else space.root
+
+
 def spawn_member(space, team, member, task=None):
     role = member["role"]
-    cwd = os.path.join(space.root, member.get("cwd", "")) if member.get("cwd") else space.root
+    cwd = member_cwd(space, member)
     pane = space.pane(role)
     if pane is None:
         pane_id = new_member_pane(space, cwd, role)
@@ -996,11 +1034,14 @@ def member_args(space, member, profile):
     """Launch args for a member (before any resume args)."""
     args = [str(a) for a in member.get("args", [])]
     kind = member.get("kind") or space.team.get("default_kind", "claude")
+    # A worktree member's agent looks for its agent file in its own checkout.
+    agent_root = worktree.path_for(space.root, member["role"]) if member.get("worktree") else None
     if kind == "agy":
         try:
             return roles.agy_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile,
                                   team_context(space, member["role"]),
-                                  kit.skill_paths(STATE_DIR, "member", kit_enabled(space.team))) + args
+                                  kit.skill_paths(STATE_DIR, "member", kit_enabled(space.team)),
+                                  agent_root=agent_root) + args
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
     if kind != "claude":
@@ -1011,7 +1052,8 @@ def member_args(space, member, profile):
     try:
         launch = roles.claude_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile, context,
                                    plugins=memory_plugins(False), extra_dirs=kit_dirs(space.team, "member"),
-                                   guard=GUARD_COMMAND if git_guard_on(space.team) else None)
+                                   guard=GUARD_COMMAND if git_guard_on(space.team) else None,
+                                   agent_root=agent_root)
     except roles.RoleError as exc:
         # e.g. the user's own .claude/agents/horchestra-<role>.md is in the way.
         raise TeamError(str(exc)) from exc
@@ -1988,8 +2030,8 @@ def cmd_reopen(args):
     resumed, fresh, failed = [], [], []
     for index, (role, entry) in enumerate(entries):
         kind = entry.get("kind") or team.get("default_kind", "claude")
-        cwd = os.path.join(root, entry.get("cwd", "")) if entry.get("cwd") else root
         try:
+            cwd = root if role == ORCHESTRATOR else member_cwd(space, entry)
             if index == 0:
                 pane_id = first_pane
             else:
@@ -2110,6 +2152,52 @@ def cmd_slash(args):
     print(f"typed {command} into {target_role}; it starts {when}" + ("" if sent else held_note(target_role)))
 
 
+def cmd_integration(args):
+    """Show or set the integration branch, and what each worktree member has not merged."""
+    space, _ = resolve_space(args.file)
+    if args.branch:
+        if not worktree.branch_exists(space.root, args.branch):
+            try:
+                worktree.git(space.root, "branch", args.branch)
+            except worktree.WorktreeError as exc:
+                raise TeamError(str(exc)) from exc
+            print(f"created branch {args.branch} from {worktree.current_branch(space.root) or 'HEAD'}")
+        space.team["integration_branch"] = args.branch
+        save(space.team_file, space.team)
+    into = integration_branch(space)
+    print(f"integration branch: {into or '(none: the project is not on a branch)'}"
+          + ("" if space.team.get("integration_branch") else " (the current branch; not saved yet)"))
+    here = worktree.current_branch(space.root)
+    if into and here != into:
+        print(f"  the project checkout is on {here or 'a detached HEAD'}; `git switch {into}` before merging")
+    for member in space.team["member"]:
+        if member.get("worktree"):
+            commits = worktree.ahead(space.root, member["role"], into) if into else []
+            print(f"  {member['role']}: {worktree.branch_for(member['role'])}, "
+                  f"{len(commits)} commit{'s' * (len(commits) != 1)} not merged")
+
+
+def cmd_merge(args):
+    """Merge a worktree member's branch into the integration branch."""
+    space, _ = resolve_space(args.file)
+    role = next((m["role"] for m in space.team["member"] if m["role"].lower() == args.role.lower()), None)
+    if role is None:
+        raise TeamError(f"{args.role} is not on the team (see `horchestra-team status`)")
+    if not space.entry(role).get("worktree"):
+        raise TeamError(f"{role} works in the project checkout, not a worktree; there is nothing to merge")
+    into = integration_branch(space)
+    branch = worktree.branch_for(role)
+    try:
+        commits = worktree.merge(space.root, role, into, f"🔀 merge: {role} work from {branch}")
+    except worktree.WorktreeError as exc:
+        raise TeamError(str(exc)) from exc
+    if not commits:
+        print(f"{branch} has nothing that is not already on {into}")
+        return
+    print(f"merged {len(commits)} commit{'s' * (len(commits) != 1)} from {branch} into {into}:")
+    print("\n".join(f"  {c}" for c in commits))
+
+
 def cmd_kit(args):
     """Show the skills kit, or fetch the latest from upstream."""
     if args.action == "update":
@@ -2198,8 +2286,14 @@ def cmd_hire(args):
     member = {"role": args.role, "kind": args.kind or team.get("default_kind", "claude"), "task": args.task}
     if args.reports_to:
         member["reports_to"] = args.reports_to
+    use_worktree = getattr(args, "worktree", False)
+    if args.cwd and use_worktree:
+        raise TeamError("--worktree sets the member's folder; drop --cwd")
     if args.cwd:
         member["cwd"] = args.cwd
+    if use_worktree:
+        member["worktree"] = True
+        member["cwd"] = worktree.rel_path(args.role)
     if args.arg:
         member["args"] = args.arg
     if args.profile:
@@ -2221,6 +2315,12 @@ def cmd_hire(args):
             check(space.root, args.role)
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
+    if member.get("worktree"):
+        if not team.get("integration_branch"):
+            if not worktree.current_branch(space.root):
+                raise TeamError("the project is not on a branch; run `horchestra-team integration <branch>`")
+            team["integration_branch"] = worktree.current_branch(space.root)
+        member_cwd(space, member)  # create it now, so a git problem fails before team.toml changes
     before = dump(team)
     existing = (space.pane(args.role) or {}).get("pane_id")
     team["member"].append(member)
@@ -2274,6 +2374,7 @@ def cmd_fire(args):
         raise TeamError(f"{args.role} is not on the team (see `horchestra-team status`)")
     # Resolve before saving: the verification needs the member's session.
     pane, problem = space.verified_pane(role)
+    entry = space.entry(role)
     team["member"] = [m for m in team["member"] if m["role"] != role]
     save(space.team_file, team)
     if pane:
@@ -2281,6 +2382,13 @@ def cmd_fire(args):
     elif space.pane(role):
         print(f"note: left pane {space.pane(role)['pane_id']} open ({problem}); "
               f"close it by hand if it is {role}'s")
+    if entry.get("worktree"):
+        try:
+            note = worktree.remove(space.root, role, integration_branch(space))
+        except worktree.WorktreeError as exc:
+            note = f"could not remove its worktree: {exc}"
+        if note:
+            print(f"note: {note}")
     print(f"fired {role}")
 
 
@@ -2565,6 +2673,12 @@ def main(argv=None):
     memory = sub.add_parser("memory", help="show or choose claude-mem memory for the orchestrator")
     memory.add_argument("choice", nargs="?", choices=MEMORY_CHOICES)
     memory.set_defaults(func=cmd_memory)
+    integ = sub.add_parser("integration", help="show or set the branch member worktrees merge into")
+    integ.add_argument("branch", nargs="?")
+    integ.set_defaults(func=cmd_integration)
+    merge_p = sub.add_parser("merge", help="merge a worktree member's branch into the integration branch")
+    merge_p.add_argument("role")
+    merge_p.set_defaults(func=cmd_merge)
     flow = sub.add_parser("flow", help="show which skills to offer the human now, or record an answer")
     flow.add_argument("action", nargs="?", choices=("setup-declined", "setup-ask", "retro-done"))
     flow.set_defaults(func=cmd_flow)
@@ -2596,6 +2710,8 @@ def main(argv=None):
     hire.add_argument("--kind", help="agent kind (default: default_kind in team.toml)")
     hire.add_argument("--reports-to", help="parent role (default: orchestrator)")
     hire.add_argument("--cwd", help="working dir relative to team.toml")
+    hire.add_argument("--worktree", action="store_true",
+                      help="give the member its own git worktree and branch (merged with `merge`)")
     hire.add_argument("--arg", action="append", help="extra agent CLI arg (repeatable)")
     hire.add_argument("--profile", help="role profile folder in .orchestra/roles (default: the role's own)")
     hire.add_argument("--uses-skill", action="append", help="skill the member must use (repeatable)")

@@ -360,9 +360,9 @@ def agy_orchestrator_args(team_root, state_dir, key, protocol, skills=()):
     return ["--agent", name, "--settings", write_settings_file(state_dir, key, AGY_SETTINGS)]
 
 
-def agy_args(team_root, state_dir, key, profile, team_context, extra_skills=()):
+def agy_args(team_root, state_dir, key, profile, team_context, extra_skills=(), agent_root=None):
     """Launch args for an Antigravity member (before any user `args`)."""
-    return ["--agent", write_agy_agent_file(team_root, profile, team_context, extra_skills),
+    return ["--agent", write_agy_agent_file(agent_root or team_root, profile, team_context, extra_skills),
             "--settings", write_settings_file(state_dir, key, AGY_SETTINGS)]
 
 
@@ -425,12 +425,14 @@ def write_settings_file(state_dir, key, settings):
 
 
 def claude_args(team_root, state_dir, key, profile, team_context, plugins=None, extra_dirs=(),
-                guard=None):
+                guard=None, agent_root=None):
     """Launch args for a Claude member (before any user `args`).
 
-    `extra_dirs` are more --add-dir folders (the skills kit).
+    `extra_dirs` are more --add-dir folders (the skills kit). `agent_root` is
+    where the session agent file goes when the member runs in its own git
+    worktree (Claude looks for agents in its checkout), else `team_root`.
     """
-    args = ["--agent", write_agent_file(team_root, profile, team_context)]
+    args = ["--agent", write_agent_file(agent_root or team_root, profile, team_context)]
     settings = write_settings(state_dir, key, profile, plugins, guard)
     if settings:
         args += ["--settings", settings]
