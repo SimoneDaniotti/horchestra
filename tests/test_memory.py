@@ -20,8 +20,27 @@ class MemoryCase(JourneyCase):
         with open(path) as fh:
             return json.load(fh)
 
+    def orchestrator_settings(self):
+        args = team.orchestrator_settings(team.Space(self.ws, self.team_file, self.team_data()), self.team_data())
+        return self.settings_of({"args": args})
+
     def last_launch(self, pane):
         return self.herdr.launches_of(pane)[-1]
+
+
+class InventoryHookTest(MemoryCase):
+    def test_orchestrator_lists_its_skills_and_mcps_after_start_resume_and_compaction(self):
+        import subprocess
+        self.init_team()
+        hooks = self.orchestrator_settings()["hooks"]["SessionStart"]
+        self.assertEqual(hooks[0]["matcher"], "startup|resume|compact|clear")
+        out = subprocess.run(hooks[0]["hooks"][0]["command"], shell=True, capture_output=True, text=True).stdout
+        self.assertEqual(out, team.INVENTORY_NOTE + "\n")
+
+    def test_members_do_not_get_it(self):
+        self.init_team()
+        fe = self.hire("fe", "frontend")
+        self.assertNotIn("hooks", self.settings_of(self.last_launch(fe)) or {})
 
 
 class MemoryChoiceTest(MemoryCase):
@@ -29,8 +48,7 @@ class MemoryChoiceTest(MemoryCase):
         self.init_team()
         fe = self.hire("fe", "frontend")
         self.assertNotIn("enabledPlugins", self.settings_of(self.last_launch(fe)) or {})
-        self.assertEqual(team.orchestrator_settings(team.Space(self.ws, self.team_file, self.team_data()),
-                                                    self.team_data()), [])
+        self.assertNotIn("enabledPlugins", self.orchestrator_settings())
         self.assertIn("not chosen yet", self.ok("memory"))
         self.assertIn("not installed", self.ok("memory"))
 

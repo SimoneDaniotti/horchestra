@@ -47,6 +47,14 @@ LEGACY_STATE_DIR = os.path.expanduser("~/.local/state/herdr-agent-map")
 # claude-mem (github.com/thedotmack/claude-mem): optional memory across
 # sessions, for the orchestrator only. Each orchestrator's human chooses once
 # ([orchestrator] memory = "on" | "off"); members never load it.
+# SessionStart sources after which the orchestrator lists its skills and MCPs.
+INVENTORY_SOURCES = "startup|resume|compact|clear"
+INVENTORY_NOTE = (
+    "[horchestra] This session just started, resumed or was compacted. Begin your next "
+    "reply with your inventory for the human: every skill you can use (name and a few "
+    "words, grouped by where it comes from) and every MCP server (connected or failed, "
+    "and what it is for). Keep it to one short list, then carry on."
+)
 MEMORY_PLUGIN = "claude-mem@thedotmack"
 MEMORY_CHOICES = ("on", "off")
 MEMORY_INSTALL = (
@@ -809,11 +817,13 @@ def memory_plugins(on):
 
 
 def orchestrator_settings(space, team):
-    """--settings args for the orchestrator ([] when there is nothing to set)."""
+    """--settings args for the orchestrator: the inventory hook, plus claude-mem on or off."""
+    settings = {"hooks": {"SessionStart": [{"matcher": INVENTORY_SOURCES, "hooks": [
+        {"type": "command", "command": f"printf '%s\\n' '{INVENTORY_NOTE}'"}]}]}}
     plugins = memory_plugins(team["orchestrator"].get("memory") == "on")
-    if not plugins:
-        return []
-    path = roles.write_settings_file(STATE_DIR, space.agent_name(ORCHESTRATOR), {"enabledPlugins": plugins})
+    if plugins:
+        settings["enabledPlugins"] = plugins
+    path = roles.write_settings_file(STATE_DIR, space.agent_name(ORCHESTRATOR), settings)
     return ["--settings", path]
 
 
