@@ -397,6 +397,56 @@ the rest. Both follow `[ui.toast]` in Herdr's config, which is off by default:
 delivery = "system"   # or "herdr" for in-app toasts
 ```
 
+### Skills and MCPs on start and after compaction
+
+A Claude orchestrator lists its skills and MCP servers (with failed ones
+marked) at the top of its first reply after it starts, is resumed or
+restarted, or is compacted. Horchestra adds a `SessionStart` hook to the
+orchestrator's own session settings for this; members don't get it.
+
+### Skills kit
+
+Horchestra gives every team Matt Pocock's engineering skills
+([mattpocock/skills](https://github.com/mattpocock/skills), MIT), split by job:
+
+| Who | Skills |
+|---|---|
+| Orchestrator, on its own | `grilling`, `writing-for-agents`, `code-review`, `domain-modeling`, `pr` |
+| Orchestrator, you type them | `/grill-with-docs`, `/to-spec`, `/to-tickets`, `/retro`, `/wayfinder`, `/setup-matt-pocock-skills` |
+| Members | `tdd`, `diagnosing-bugs`, `prototype`, `research`, `codebase-design`, `/teach` (you type it, in a tutor's pane) |
+
+`implement-spec` and `chief-of-staff` are left out: they run tickets as
+hidden subagents, which the team does with visible members.
+
+Setup clones the repo into `~/.local/state/horchestra/kit/`. Each agent
+loads its set for its own session (`--add-dir`, or skill paths for agy), so
+your own skill list is untouched. Starting an orchestrator (`up` or `init`)
+pulls upstream changes in the background, at most hourly; running agents
+pick them up when they restart or `respawn`. `horchestra-team kit` shows the
+kit, `kit update` fetches now, and `kit = false` at the top of team.toml
+turns it off for a space. If you installed the `mattpocock-skills` Claude
+Code plugin, Claude agents have every skill already and the kit adds nothing
+to them. A member's `--only-skill` allowlist also blocks kit skills it does
+not name.
+
+### When the orchestrator offers a skill
+
+Skills like `/retro` only start when you type them, so the orchestrator
+offers them at the right moment instead, and on your "yes" runs
+`horchestra-team slash <skill>`, which types the command into its own input
+(or a tutor's) for you:
+
+| Skill | Offered when |
+|---|---|
+| `/setup-matt-pocock-skills` | the repo has no `docs/agents/issue-tracker.md` (a "no" is saved in team.toml) |
+| `/grill-with-docs` | you bring new work that needs decisions or several members |
+| `/to-spec`, `/to-tickets`, then `/compact` | the grilling has no open questions left |
+| `/retro` | 8 tasks done since the last retro, a set of tickets is finished, or a PR merged |
+| `/teach` (in the tutor's pane) | you park a question or say you don't understand something |
+
+`horchestra-team flow` shows what is due; the orchestrator runs it at the
+start of each session.
+
 ### Memory for the orchestrator (optional)
 
 [claude-mem](https://github.com/thedotmack/claude-mem) gives an agent memory

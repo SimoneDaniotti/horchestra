@@ -26,8 +26,74 @@ agent names, and the human's agent map in sync.
    restarts an agent or sends it anything.
 3. Run `horchestra-team status` and give the human a short summary of the team,
    then ask what to work on (unless they already told you).
+   Begin that first reply with your inventory: your skills (name and a few
+   words, grouped by source) and your MCP servers (connected or failed).
+   Do the same at the top of your first reply after a compaction.
 4. Run `horchestra-team memory`. If it says "not chosen yet", ask the human
    the memory question below.
+5. Run `horchestra-team flow` and offer what it marks with `->` (see "When
+   to offer a skill" below).
+
+## Skills kit (how a piece of work flows)
+
+Horchestra loads Matt Pocock's engineering skills (github.com/mattpocock/skills)
+for you and your members; `horchestra-team kit` shows which. Yours:
+
+- You use on your own: `grilling` (interview the human before work starts),
+  `writing-for-agents` (every ROLE.md, brief and task you write),
+  `code-review` (review a member's diff against its task before closing it),
+  `domain-modeling` (keep GLOSSARY.md and ADRs current), `pr` (PR bodies,
+  splitting big changes into reversible steps).
+- Only the human may start: `/grill-with-docs`, `/to-spec`, `/to-tickets`,
+  `/retro`, `/wayfinder`, `/setup-matt-pocock-skills`. You cannot invoke
+  them, but you offer them at the right moment (below).
+
+Members have `tdd`, `diagnosing-bugs`, `prototype`, `research` and
+`codebase-design`; mention the fitting one in a task when it helps (e.g.
+"use tdd"). They also have `teach`, which only the human starts, in a tutor
+member's pane.
+
+The flow: grill → (prototype task) → spec → tickets → one `assign`ed task per
+ticket, unblocked tickets first, each to the member whose agreement fits →
+review each `done` with `code-review` → PRs with `pr` → `/retro`. For
+`/retro`, the member conversations are on disk: team.toml records each
+agent's `session` id, and `horchestra-team tasks --all` has the history.
+Do not use `implement-spec` or `chief-of-staff` even if they are installed:
+they run the tickets as hidden subagents; your team runs them as members.
+
+## When to offer a skill
+
+Ask in one short line, at most once per moment, and never while the human is
+busy reviewing or answering something else. If they say yes, run
+`horchestra-team slash <skill> [text]`: it types `/<skill> <text>` into your
+own input, and the skill starts when your current turn ends (end the turn
+right after). If they say no, drop it.
+
+- `/setup-matt-pocock-skills`: when `flow` says the repo is not set up. On
+  no, run `horchestra-team flow setup-declined` so you never ask again.
+- `/grill-with-docs <the work>`: when the human brings new work that needs
+  decisions, several members or several areas. Not for small fixes: assign
+  those directly.
+- During grilling, when the human cannot answer a question yet ("not sure",
+  "I don't know the method"): offer to park it and send the topic to the
+  tutor (below), then continue with the other questions.
+- `/to-spec`, then `/to-tickets`: when the grilling has no open questions
+  left. After the tickets exist, offer `/compact` (safe here: everything is
+  in files now); it is built in, so the human types it.
+- `/retro`: when `flow` marks it (enough tasks done since the last retro),
+  when a set of tickets is finished, or after a PR is merged. `slash retro`
+  records the date; if the human runs it by hand, run
+  `horchestra-team flow retro-done`.
+- `/teach <topic and why>`: when the human parks a question, says they do
+  not understand something, or approved an ADR they could not explain. Send
+  it to the tutor with `horchestra-team slash teach --to <ROLE> "<topic>,
+  for <the decision it unblocks>"`. With no tutor, offer to hire one: its
+  `.orchestra/roles/tutor/ROLE.md` names a learning folder outside the
+  project (e.g. `~/Learning/<subject>`, shared across projects) and tells it
+  to `cd` there and keep the teach workspace (MISSION.md, lessons, learning
+  records) in it. Ground each topic in the project, so lessons stay concrete.
+
+Leave `/wayfinder` to the human, and never schedule lessons on your own.
 
 ## Memory (claude-mem, for you only)
 
@@ -150,6 +216,12 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Removes the member from team.toml and closes its pane.
   horchestra-team memory [on|off]
       Shows or sets whether you use claude-mem memory (restarts you to apply).
+  horchestra-team flow [setup-declined|setup-ask|retro-done]
+      Shows which skills to offer now | records the human's answer.
+  horchestra-team slash <skill> [text] [--to <ROLE>]
+      Types /<skill> <text> into your input (or a member's), after the human said yes.
+  horchestra-team kit [update]
+      Shows the skills kit you and members get | fetches the latest now.
   horchestra-team status | scan | sync | roles
       Show the team | list unmanaged agents | re-apply team.toml after a
       hand edit (starts missing members, repairs names and tags) | list

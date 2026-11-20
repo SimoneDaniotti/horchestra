@@ -20,6 +20,22 @@
 - The orchestrator can be Antigravity too: `horchestra-team up --kind agy`
   starts `agy --agent horchestra-orchestrator`, a generated custom agent
   holding the orchestrator instructions, and resumes it after a restart.
+- Skills kit: setup clones mattpocock/skills and gives the orchestrator its
+  planning and review skills (grilling, writing-for-agents, code-review,
+  domain-modeling, pr, grill-with-docs, to-spec, to-tickets, retro,
+  wayfinder, setup-matt-pocock-skills) and members theirs (tdd,
+  diagnosing-bugs, prototype, research, codebase-design), per session.
+  Starting an orchestrator updates it; `horchestra-team kit [update]`;
+  `kit = false` in team.toml opts a space out.
+- Flow prompts: the orchestrator offers type-only skills at the right moment
+  (repo setup once, grilling for big work, spec and tickets after it, retro
+  after 8 done tasks, teach when you park a question). `horchestra-team
+  flow` shows what is due and records answers; `horchestra-team slash
+  <skill> [--to ROLE]` types the command in after you agree. `teach` joins
+  the members' kit.
+- A Claude orchestrator lists its skills and MCP servers in its first reply
+  after it starts, resumes or is compacted (a `SessionStart` hook in its
+  session settings).
 - Optional claude-mem memory for orchestrators: a new or restarted
   orchestrator asks the human once, `horchestra-team memory on|off` records
   the answer in team.toml, and members never load it.
