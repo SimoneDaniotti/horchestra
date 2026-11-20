@@ -389,13 +389,16 @@ def _remove_legacy_agent(agents_dir, slug):
         os.remove(path)
 
 
-def settings_for(profile, plugins=None):
+def settings_for(profile, plugins=None, guard=None):
     """Per-session settings, or None when nothing needs overriding.
 
     `plugins` ({"name@marketplace": bool}) switches Claude Code plugins on or
     off for this session only, whatever the human's own settings say.
+    `guard` is a PreToolUse command run before each Bash call (guard.py).
     """
     settings = {}
+    if guard:
+        settings["hooks"] = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": guard}]}]}
     if profile.folder:
         # Load CLAUDE.md / rules from the --add-dir profile folder too.
         settings["env"] = {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}
@@ -406,8 +409,8 @@ def settings_for(profile, plugins=None):
     return settings or None
 
 
-def write_settings(state_dir, key, profile, plugins=None):
-    settings = settings_for(profile, plugins)
+def write_settings(state_dir, key, profile, plugins=None, guard=None):
+    settings = settings_for(profile, plugins, guard)
     if settings is None:
         return None
     return write_settings_file(state_dir, key, settings)
@@ -421,13 +424,14 @@ def write_settings_file(state_dir, key, settings):
     return path
 
 
-def claude_args(team_root, state_dir, key, profile, team_context, plugins=None, extra_dirs=()):
+def claude_args(team_root, state_dir, key, profile, team_context, plugins=None, extra_dirs=(),
+                guard=None):
     """Launch args for a Claude member (before any user `args`).
 
     `extra_dirs` are more --add-dir folders (the skills kit).
     """
     args = ["--agent", write_agent_file(team_root, profile, team_context)]
-    settings = write_settings(state_dir, key, profile, plugins)
+    settings = write_settings(state_dir, key, profile, plugins, guard)
     if settings:
         args += ["--settings", settings]
     dirs = ([profile.folder] if profile.folder else []) + list(extra_dirs)

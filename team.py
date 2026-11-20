@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
@@ -56,6 +57,8 @@ INVENTORY_NOTE = (
     "words, grouped by where it comes from) and every MCP server (connected or failed, "
     "and what it is for). Keep it to one short list, then carry on."
 )
+# Members' PreToolUse hook blocking git push, reset --hard and the like.
+GUARD_COMMAND = "python3 " + shlex.quote(os.path.join(PLUGIN_ROOT, "guard.py"))
 # Flow prompts: when the orchestrator offers the human a type-only skill.
 SETUP_DOC = os.path.join("docs", "agents", "issue-tracker.md")  # /setup-matt-pocock-skills writes it
 RETRO_AFTER = 8  # tasks done since the last retro before offering /retro
@@ -200,6 +203,9 @@ def validate(team, root, path="team.toml"):
     """
     if "default_kind" in team and not isinstance(team["default_kind"], str):
         raise TeamError(f"{path}: default_kind must be a string")
+    for key in ("git_guard",):
+        if key in team and not isinstance(team[key], bool):
+            raise TeamError(f"{path}: {key} must be true or false")
     if "name_tabs" in team and not isinstance(team["name_tabs"], bool):
         raise TeamError(f"{path}: name_tabs must be true or false")
     if "kit" in team and not isinstance(team["kit"], bool):
@@ -724,6 +730,10 @@ def team_context(space, role):
     if agreed:
         text += "\n\nAgreed when you were onboarded (follow these):\n" + "\n".join(
             f"- {a}" for a in agreed) + "\n\n"
+    if git_guard_on(space.team):
+        text += ("Git: commit freely, but never push, `reset --hard`, `clean -f`, delete branches or "
+                 "discard changes; the orchestrator merges and pushes (Horchestra blocks these "
+                 "commands for Claude members). ")
     mates = roster(space, exclude=role)
     if mates:
         text += ("\n\nYour teammates when you joined (`horchestra-team status` shows the "
@@ -952,6 +962,10 @@ def record_started(space, role, pane):
     save(space.team_file, space.team)
 
 
+def git_guard_on(team):
+    return team.get("git_guard", True) is not False
+
+
 def spawn_member(space, team, member, task=None):
     role = member["role"]
     cwd = os.path.join(space.root, member.get("cwd", "")) if member.get("cwd") else space.root
@@ -996,7 +1010,8 @@ def member_args(space, member, profile):
     context = team_context(space, member["role"])
     try:
         launch = roles.claude_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile, context,
-                                   plugins=memory_plugins(False), extra_dirs=kit_dirs(space.team, "member"))
+                                   plugins=memory_plugins(False), extra_dirs=kit_dirs(space.team, "member"),
+                                   guard=GUARD_COMMAND if git_guard_on(space.team) else None)
     except roles.RoleError as exc:
         # e.g. the user's own .claude/agents/horchestra-<role>.md is in the way.
         raise TeamError(str(exc)) from exc

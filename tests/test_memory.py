@@ -40,7 +40,8 @@ class InventoryHookTest(MemoryCase):
     def test_members_do_not_get_it(self):
         self.init_team()
         fe = self.hire("fe", "frontend")
-        self.assertNotIn("hooks", self.settings_of(self.last_launch(fe)) or {})
+        hooks = (self.settings_of(self.last_launch(fe)) or {}).get("hooks", {})
+        self.assertNotIn("SessionStart", hooks)
 
 
 class MemoryChoiceTest(MemoryCase):
