@@ -332,6 +332,18 @@ def check_notifications(report):
                'delivery = "system" (or "herdr") under [ui.toast] in ' + path)
 
 
+def install_kit(report):
+    """Download the shared skills kit (mattpocock/skills) for orchestrators and members."""
+    if os.environ.get("HORCHESTRA_KIT_AUTO") == "0":
+        return
+    sys.path.insert(0, ROOT)
+    import kit
+    import team
+
+    line = kit.fetch(team.STATE_DIR)
+    report(("OK       " if "could not" not in line else "NOTE     ") + line)
+
+
 # ---- main -------------------------------------------------------------------
 
 
@@ -341,6 +353,7 @@ def main(argv):
     if command == "install":
         install_links(report)
         install_binding(report)
+        install_kit(report)
         check_integrations(report)
         check_notifications(report)
         report("done. Start a team with `claude --agent orchestrator` inside a Herdr pane.")

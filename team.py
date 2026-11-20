@@ -24,6 +24,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import herdr_client as hc  # noqa: E402
+import kit  # noqa: E402
 import outbox  # noqa: E402
 import roles  # noqa: E402
 import tasks  # noqa: E402
@@ -197,6 +198,8 @@ def validate(team, root, path="team.toml"):
         raise TeamError(f"{path}: default_kind must be a string")
     if "name_tabs" in team and not isinstance(team["name_tabs"], bool):
         raise TeamError(f"{path}: name_tabs must be true or false")
+    if "kit" in team and not isinstance(team["kit"], bool):
+        raise TeamError(f"{path}: kit must be true or false")
     if "deny_skills" in team:
         _check_strings(team["deny_skills"], f"{path}: deny_skills")
     entries = [("orchestrator", team["orchestrator"])]
@@ -760,7 +763,8 @@ def task_prompt(task):
 
 def load_profile(space, member):
     try:
-        return roles.load(space.root, space.team, member)
+        return roles.load(space.root, space.team, member,
+                          extra_skills=kit.names(STATE_DIR, "member") if kit_dirs(space.team, "member") else ())
     except roles.RoleError as exc:
         raise TeamError(str(exc)) from exc
 
@@ -816,6 +820,31 @@ def memory_plugins(on):
     return {MEMORY_PLUGIN: bool(on)} if memory_installed() else None
 
 
+def kit_enabled(team):
+    return team.get("kit", True) is not False
+
+
+def kit_dirs(team, audience):
+    """Skills-kit folder for a Claude agent's --add-dir ([] when it adds nothing)."""
+    path = kit.active_folder(STATE_DIR, audience, claude_config_dir(), kit_enabled(team))
+    return [path] if path else []
+
+
+def refresh_kit(team, log=print):
+    """Fetch the skills kit for a new session: now if missing, else in the background when stale."""
+    if not kit_enabled(team) or os.environ.get("HORCHESTRA_KIT_AUTO") == "0":
+        return
+    if not kit.has_source(STATE_DIR):
+        log(kit.fetch(STATE_DIR))
+    elif kit.is_stale(STATE_DIR):
+        import subprocess
+
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(os.path.join(STATE_DIR, "kit.log"), "a") as out:
+            subprocess.Popen([sys.executable, os.path.realpath(__file__), "kit", "update"],
+                             stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+
+
 def orchestrator_settings(space, team):
     """--settings args for the orchestrator: the inventory hook, plus claude-mem on or off."""
     settings = {"hooks": {"SessionStart": [{"matcher": INVENTORY_SOURCES, "hooks": [
@@ -846,12 +875,15 @@ def orchestrator_args(space, team):
     if kind == "agy":
         # A custom agent carries the protocol; `agy --conversation` keeps it.
         try:
-            return roles.agy_orchestrator_args(space.root, STATE_DIR, space.agent_name(ORCHESTRATOR),
-                                               protocol) + args
+            return roles.agy_orchestrator_args(
+                space.root, STATE_DIR, space.agent_name(ORCHESTRATOR), protocol,
+                kit.skill_paths(STATE_DIR, "orchestrator", kit_enabled(team))) + args
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
     if kind == "claude":
-        args = orchestrator_settings(space, team) + args
+        # --add-dir is variadic, so the user's args (flags) follow it.
+        dirs = kit_dirs(team, "orchestrator")
+        args = orchestrator_settings(space, team) + (["--add-dir", *dirs] if dirs else []) + args
     if kind == "claude" and os.path.isfile(agent_file()):
         # The installed session agent carries the protocol, and
         # `claude --resume` keeps it.
@@ -947,7 +979,8 @@ def member_args(space, member, profile):
     if kind == "agy":
         try:
             return roles.agy_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile,
-                                  team_context(space, member["role"])) + args
+                                  team_context(space, member["role"]),
+                                  kit.skill_paths(STATE_DIR, "member", kit_enabled(space.team))) + args
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
     if kind != "claude":
@@ -957,7 +990,7 @@ def member_args(space, member, profile):
     context = team_context(space, member["role"])
     try:
         launch = roles.claude_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile, context,
-                                   plugins=memory_plugins(False))
+                                   plugins=memory_plugins(False), extra_dirs=kit_dirs(space.team, "member"))
     except roles.RoleError as exc:
         # e.g. the user's own .claude/agents/horchestra-<role>.md is in the way.
         raise TeamError(str(exc)) from exc
@@ -1649,6 +1682,8 @@ def cmd_up(args):
         # shell is busy running us, so finish in the background and return.
         detach_up(args, space)
         return
+    if needs_start:
+        refresh_kit(space.team)
     sync(space, near_pane=pane, start_orch=True)
     if not args.no_map:
         replace_dead_maps(space)
@@ -1712,6 +1747,7 @@ def cmd_init(args):
         if current.get("agent"):
             raise TeamError(f"this space already has a live orchestrator in pane {current['pane_id']}")
         hc.call_quiet("pane", "rename", current["pane_id"], "--clear")  # stale label
+    refresh_kit(team)
     team["orchestrator"]["kind"] = kind_of(me)
     team["orchestrator"].pop("session", None)
     if session_of(me):
@@ -1972,6 +2008,32 @@ def cmd_reopen(args):
         note += "Run `horchestra-team status` before continuing."
         deliver(orch["pane_id"], note)
     print(f"done: resumed {len(resumed)}, fresh {len(fresh)}, failed {len(failed)}")
+
+
+def cmd_kit(args):
+    """Show the skills kit, or fetch the latest from upstream."""
+    if args.action == "update":
+        print(kit.fetch(STATE_DIR))
+        return
+    enabled = True
+    try:
+        space, _ = resolve_space(args.file)
+        enabled = kit_enabled(space.team)
+    except TeamError:
+        pass
+    print(f"skills kit: {kit.REPO}")
+    if not kit.has_source(STATE_DIR):
+        print("  not downloaded yet: run `horchestra-team kit update` (or start an orchestrator)")
+        return
+    if kit.plugin_installed(claude_config_dir()):
+        print(f"  the {kit.PLUGIN} Claude Code plugin is installed, so Claude agents already have every skill;"
+              " the kit only adds them to Antigravity agents")
+    if not enabled:
+        print("  off for this space (kit = false in team.toml)")
+    for audience in kit.AUDIENCES:
+        have = kit.names(STATE_DIR, audience)
+        print(f"  {audience}: {', '.join(have) or '(none)'}")
+    print("  new sessions pull upstream changes (at most hourly); restart or respawn running agents to load them")
 
 
 def cmd_memory(args):
@@ -2403,6 +2465,9 @@ def main(argv=None):
     memory = sub.add_parser("memory", help="show or choose claude-mem memory for the orchestrator")
     memory.add_argument("choice", nargs="?", choices=MEMORY_CHOICES)
     memory.set_defaults(func=cmd_memory)
+    kit_p = sub.add_parser("kit", help="show the shared skills kit, or update it from upstream")
+    kit_p.add_argument("action", nargs="?", choices=("update",))
+    kit_p.set_defaults(func=cmd_kit)
     sub.add_parser("forget", help="stop restoring this team after Herdr restarts").set_defaults(func=cmd_forget)
     message = sub.add_parser("message", help="send a message to a team agent by role, e.g. orchestrator")
     message.add_argument("role")

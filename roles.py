@@ -26,6 +26,9 @@ prompt recorded when the conversation began and drops these flags, so the
 startup hook respawns profile members (`claude --resume <id>
 --system-prompt-snapshot off` plus the flags) to re-apply them.
 
+The skills kit (kit.py) adds shared skills to every member and orchestrator
+the same way: one more --add-dir folder, or more skill paths for agy.
+
 An Antigravity (`agy`) member gets the same profile as a custom agent,
 `.agents/agents/horchestra-<role>/agent.md`, started with `agy --agent`. Its
 frontmatter lists the role's own skills and CLAUDE.md by path, and the full
@@ -173,8 +176,12 @@ def _strings(value, field):
     return [v.strip() for v in value]
 
 
-def load(team_root, team, member, user_skills_dir=None):
-    """Resolve a member's profile. `profile` defaults to the role's folder."""
+def load(team_root, team, member, user_skills_dir=None, extra_skills=()):
+    """Resolve a member's profile. `profile` defaults to the role's folder.
+
+    `extra_skills` are other skills the member's session loads (the skills
+    kit); an allowlist denies them like on-disk ones.
+    """
     role = member["role"]
     explicit = member.get("profile")
     name = explicit or (role if os.path.isdir(os.path.join(roles_root(team_root), role)) else None)
@@ -201,7 +208,8 @@ def load(team_root, team, member, user_skills_dir=None):
     auto_deny = []
     if only is not None:
         allowed = set(only) | set(uses) | set(own)
-        auto_deny = [s for s in discover_skills(team_root, user_skills_dir) if s not in allowed]
+        found = discover_skills(team_root, user_skills_dir) + list(extra_skills)
+        auto_deny = [s for s in dict.fromkeys(found) if s not in allowed]
     return Profile(role, name, folder, text or "", own, uses, list(dict.fromkeys(deny)),
                    only=only, auto_deny=auto_deny)
 
@@ -320,15 +328,19 @@ def write_agy_agent(team_root, role, description, body, source, skills=(), rules
     return name
 
 
-def write_agy_agent_file(team_root, profile, team_context):
-    """A member's Antigravity agent, from its profile; returns the agent name."""
+def write_agy_agent_file(team_root, profile, team_context, extra_skills=()):
+    """A member's Antigravity agent, from its profile; returns the agent name.
+
+    `extra_skills` are skill folder paths it gets besides the role's own.
+    """
     source = (os.path.join(ROLES_DIR, profile.name, "ROLE.md") if profile.name else "team.toml")
-    skills = rules = []
+    skills, rules = [], []
     if profile.folder:
         skills_dir = os.path.join(profile.folder, ".claude", "skills")
         skills = [os.path.join(skills_dir, s) for s in profile.own_skills]
         rules = [os.path.join(profile.folder, f) for f in ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
                  if os.path.isfile(os.path.join(profile.folder, f))]
+    skills += [p for p in extra_skills if os.path.basename(p) not in profile.all_denied]
     return write_agy_agent(team_root, profile.role,
                            f"Horchestra member profile for the {profile.role} role.",
                            agent_body(profile, team_context, skill_tool="your skill tools"),
@@ -340,16 +352,17 @@ def write_agy_agent_file(team_root, profile, team_context):
 AGY_SETTINGS = {"permissions": {"allow": ["command(horchestra-team)"]}}
 
 
-def agy_orchestrator_args(team_root, state_dir, key, protocol):
+def agy_orchestrator_args(team_root, state_dir, key, protocol, skills=()):
     """Launch args for an Antigravity orchestrator: its protocol as a custom agent."""
     name = write_agy_agent(team_root, ORCHESTRATOR_ROLE, "Horchestra orchestrator for this project's team.",
-                           protocol.strip() + "\n", "the Horchestra plugin's agents/orchestrator.md")
+                           protocol.strip() + "\n", "the Horchestra plugin's agents/orchestrator.md",
+                           skills=skills)
     return ["--agent", name, "--settings", write_settings_file(state_dir, key, AGY_SETTINGS)]
 
 
-def agy_args(team_root, state_dir, key, profile, team_context):
+def agy_args(team_root, state_dir, key, profile, team_context, extra_skills=()):
     """Launch args for an Antigravity member (before any user `args`)."""
-    return ["--agent", write_agy_agent_file(team_root, profile, team_context),
+    return ["--agent", write_agy_agent_file(team_root, profile, team_context, extra_skills),
             "--settings", write_settings_file(state_dir, key, AGY_SETTINGS)]
 
 
@@ -408,14 +421,18 @@ def write_settings_file(state_dir, key, settings):
     return path
 
 
-def claude_args(team_root, state_dir, key, profile, team_context, plugins=None):
-    """Launch args for a Claude member (before any user `args`)."""
+def claude_args(team_root, state_dir, key, profile, team_context, plugins=None, extra_dirs=()):
+    """Launch args for a Claude member (before any user `args`).
+
+    `extra_dirs` are more --add-dir folders (the skills kit).
+    """
     args = ["--agent", write_agent_file(team_root, profile, team_context)]
     settings = write_settings(state_dir, key, profile, plugins)
     if settings:
         args += ["--settings", settings]
-    if profile.folder:
-        args += ["--add-dir", profile.folder]  # variadic flag: keep it last
+    dirs = ([profile.folder] if profile.folder else []) + list(extra_dirs)
+    if dirs:
+        args += ["--add-dir", *dirs]  # variadic flag: keep it last
     return args
 
 
