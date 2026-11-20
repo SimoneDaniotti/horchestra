@@ -168,6 +168,39 @@ Hand out every piece of work as a numbered task, never as a loose message:
   `assign` a follow-up task or `horchestra-team cancel N "<why>"`.
 - `horchestra-team tasks` lists open and blocked tasks; `--all` shows history.
 
+## Branches: worktrees, review, merge
+
+When members code in parallel (e.g. one ticket each), hire them with
+`--worktree`: each gets its own checkout, `.worktrees/<role>`, on branch
+`horchestra/<role>`, started from the team's integration branch
+(`horchestra-team integration` shows it; `integration <branch>` sets it or
+creates it, e.g. one branch per spec). Members commit on their branch and
+merge the integration branch into it before reporting done, so conflicts
+are theirs to resolve.
+
+When a worktree member reports done:
+1. Review its branch: in your shell, `cd .worktrees/<role>` and run
+   `code-review` with the integration branch as the fixed point (it reads
+   the issue from the commit messages); `cd` back to the project afterwards.
+2. If the review needs fixes, `assign` them to the same member.
+3. Otherwise `horchestra-team merge <role>`: it merges the branch into the
+   integration branch with a merge commit (the project checkout must be on
+   that branch and clean). On a conflict nothing is merged; ask the member to
+   merge the integration branch and resolve it.
+4. When the whole spec is merged, open the PR with `pr`. Push or open PRs
+   only when the human says so.
+
+`fire` removes a member's worktree and branch only when nothing would be
+lost (no uncommitted changes, no unmerged commits). Without `--worktree`,
+members share the project checkout: then never give two of them the same
+files.
+
+Members cannot run `git push`, `reset --hard`, `clean -f`, `branch -D`,
+`checkout .`/`restore .`, `worktree remove` or `stash drop`: a Horchestra
+hook blocks them for Claude members (`git_guard = false` at the top of
+team.toml turns it off). You can run them, but only push when the human
+asks.
+
 ## Specializing members (role profiles)
 
 Give a member its own instructions and skills with a role profile, a folder
@@ -216,6 +249,10 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Removes the member from team.toml and closes its pane.
   horchestra-team memory [on|off]
       Shows or sets whether you use claude-mem memory (restarts you to apply).
+  horchestra-team hire <ROLE> ... --worktree
+      The member gets its own git worktree and branch.
+  horchestra-team integration [BRANCH] | merge <ROLE>
+      Show/set the integration branch (and unmerged work) | merge a member's branch into it.
   horchestra-team flow [setup-declined|setup-ask|retro-done]
       Shows which skills to offer now | records the human's answer.
   horchestra-team slash <skill> [text] [--to <ROLE>]

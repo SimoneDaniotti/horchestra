@@ -404,6 +404,27 @@ marked) at the top of its first reply after it starts, is resumed or
 restarted, or is compacted. Horchestra adds a `SessionStart` hook to the
 orchestrator's own session settings for this; members don't get it.
 
+### Worktrees and merging
+
+For parallel coding, `hire <role> --worktree` gives a member its own git
+checkout, `.worktrees/<role>`, on branch `horchestra/<role>`, started from
+the team's integration branch (`integration_branch` in team.toml; the first
+`--worktree` hire saves the current branch, `horchestra-team integration
+<branch>` sets or creates another). The member commits there and merges the
+integration branch in before it reports done. The orchestrator reviews the
+branch with `code-review`, then `horchestra-team merge <role>` merges it
+with a merge commit; a conflict aborts the merge and goes back to the member.
+`fire` removes the worktree and branch only when nothing would be lost.
+`.worktrees/` and Horchestra's generated agent files are added to the repo's
+`.git/info/exclude`, so no tracked file changes.
+
+Claude members also get a git guard (adapted from Matt Pocock's
+`git-guardrails-claude-code`): a hook blocks `git push`, `reset --hard`,
+`clean -f`, `branch -D`, `checkout .`/`restore .`, `worktree remove` and
+`stash drop/clear`, while `git commit -m "push fix"` still runs. The
+orchestrator merges and pushes. `git_guard = false` at the top of team.toml
+turns it off. Antigravity members get the rule as an instruction only.
+
 ### Skills kit
 
 Horchestra gives every team Matt Pocock's engineering skills

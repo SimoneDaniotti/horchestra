@@ -27,6 +27,12 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- Worktrees: `hire --worktree` gives a member its own git worktree and
+  branch from the integration branch; `horchestra-team merge <role>` merges
+  it after review, `integration [branch]` shows or sets the target, and
+  `fire` cleans up only what is merged. Claude members get a git guard hook
+  blocking push, `reset --hard`, `clean -f`, `branch -D` and similar
+  (`git_guard = false` opts out).
 - Flow prompts: the orchestrator offers type-only skills at the right moment
   (repo setup once, grilling for big work, spec and tickets after it, retro
   after 8 done tasks, teach when you park a question). `horchestra-team
