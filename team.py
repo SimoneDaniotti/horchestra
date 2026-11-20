@@ -56,6 +56,10 @@ INVENTORY_NOTE = (
     "words, grouped by where it comes from) and every MCP server (connected or failed, "
     "and what it is for). Keep it to one short list, then carry on."
 )
+# Flow prompts: when the orchestrator offers the human a type-only skill.
+SETUP_DOC = os.path.join("docs", "agents", "issue-tracker.md")  # /setup-matt-pocock-skills writes it
+RETRO_AFTER = 8  # tasks done since the last retro before offering /retro
+SKILL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}")
 MEMORY_PLUGIN = "claude-mem@thedotmack"
 MEMORY_CHOICES = ("on", "off")
 MEMORY_INSTALL = (
@@ -212,6 +216,8 @@ def validate_entry(team, entry, root, where):
     for key in STRING_FIELDS:
         if key in entry and not isinstance(entry[key], str):
             raise TeamError(f"{where}.{key} must be a string")
+    if entry.get("repo_setup") not in (None, "declined"):
+        raise TeamError(f"{where}.repo_setup must be \"declined\" when set")
     if entry.get("memory") not in (None, *MEMORY_CHOICES):
         raise TeamError(f"{where}.memory must be one of {', '.join(MEMORY_CHOICES)}")
     if isinstance(entry.get("args"), str):
@@ -2010,6 +2016,85 @@ def cmd_reopen(args):
     print(f"done: resumed {len(resumed)}, fresh {len(fresh)}, failed {len(failed)}")
 
 
+def tutors(space):
+    """Members that teach the human: a tutor role, or one told to use `teach`."""
+    found = []
+    for member in space.team["member"]:
+        uses = member.get("uses_skills") or []
+        if "tutor" in member["role"].lower() or "teach" in (uses if isinstance(uses, list) else [uses]):
+            found.append(member["role"])
+    return found
+
+
+def flow_lines(space):
+    """What the orchestrator should offer the human now, one line per prompt."""
+    orch = space.team["orchestrator"]
+    lines = []
+    if os.path.isfile(os.path.join(space.root, SETUP_DOC)):
+        lines.append(f"repo setup: done ({SETUP_DOC})")
+    elif orch.get("repo_setup") == "declined":
+        lines.append("repo setup: the human declined /setup-matt-pocock-skills; do not ask again")
+    else:
+        lines.append("repo setup: not done -> ask the human whether to run /setup-matt-pocock-skills "
+                     "(yes: `horchestra-team slash setup-matt-pocock-skills`; "
+                     "no: `horchestra-team flow setup-declined`)")
+    last = orch.get("last_retro")
+    done = [t for t in tasks.load(space.root)["tasks"]
+            if t.get("state") == "done" and (not last or t.get("updated", "") > last)]
+    since = f"since the last retro ({last})" if last else "and no retro yet"
+    line = f"retro: {len(done)} task{'s' * (len(done) != 1)} done {since}"
+    if len(done) >= RETRO_AFTER:
+        line += " -> offer /retro (yes: `horchestra-team slash retro`)"
+    lines.append(line)
+    found = tutors(space)
+    lines.append("tutor: " + (", ".join(found) + " (offer /teach there: `horchestra-team slash teach "
+                              "--to <ROLE> <topic and why>`)" if found
+                              else "none (offer to hire one when the human wants to learn a topic)"))
+    return lines
+
+
+def cmd_flow(args):
+    """Show the flow prompts due, or record the human's answer to one."""
+    space, _ = resolve_space(args.file)
+    orch = space.team["orchestrator"]
+    if args.action == "setup-declined":
+        orch["repo_setup"] = "declined"
+    elif args.action == "setup-ask":
+        orch.pop("repo_setup", None)
+    elif args.action == "retro-done":
+        orch["last_retro"] = tasks.stamp()
+    if args.action:
+        save(space.team_file, space.team)
+    print("\n".join(flow_lines(space)))
+
+
+def cmd_slash(args):
+    """Type `/<skill> <text>` into a team agent's input, as if the human did.
+
+    For skills only the human may start (e.g. /retro): the orchestrator runs
+    this after the human said yes. Sent to itself, it lands when its current
+    turn ends.
+    """
+    if not SKILL_RE.fullmatch(args.skill):
+        raise TeamError(f"not a skill name: {args.skill!r}")
+    space, me = resolve_space(args.file)
+    target_role = next((r for r in [ORCHESTRATOR] + [m["role"] for m in space.team["member"]]
+                        if r.lower() == (args.to or ORCHESTRATOR).lower()), None)
+    if target_role is None:
+        raise TeamError(f"{args.to} is not on the team (see `horchestra-team status`)")
+    target = space.pane(target_role)
+    if not target or not target.get("agent"):
+        raise TeamError(f"{target_role} has no running agent")
+    text = " ".join(" ".join(args.text or []).split())
+    command = f"/{args.skill}" + (f" {text}" if text else "")
+    sent = prompt(target["pane_id"], command)
+    if args.skill == "retro" and target_role == ORCHESTRATOR:
+        space.team["orchestrator"]["last_retro"] = tasks.stamp()
+        save(space.team_file, space.team)
+    when = "when its current turn ends" if me.get("pane_id") == target["pane_id"] else "now"
+    print(f"typed {command} into {target_role}; it starts {when}" + ("" if sent else held_note(target_role)))
+
+
 def cmd_kit(args):
     """Show the skills kit, or fetch the latest from upstream."""
     if args.action == "update":
@@ -2465,6 +2550,14 @@ def main(argv=None):
     memory = sub.add_parser("memory", help="show or choose claude-mem memory for the orchestrator")
     memory.add_argument("choice", nargs="?", choices=MEMORY_CHOICES)
     memory.set_defaults(func=cmd_memory)
+    flow = sub.add_parser("flow", help="show which skills to offer the human now, or record an answer")
+    flow.add_argument("action", nargs="?", choices=("setup-declined", "setup-ask", "retro-done"))
+    flow.set_defaults(func=cmd_flow)
+    slash = sub.add_parser("slash", help="type /<skill> into a team agent's input (after the human agreed)")
+    slash.add_argument("skill")
+    slash.add_argument("text", nargs="*")
+    slash.add_argument("--to", help="role to type it into (default: orchestrator)")
+    slash.set_defaults(func=cmd_slash)
     kit_p = sub.add_parser("kit", help="show the shared skills kit, or update it from upstream")
     kit_p.add_argument("action", nargs="?", choices=("update",))
     kit_p.set_defaults(func=cmd_kit)

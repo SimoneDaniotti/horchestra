@@ -33,7 +33,8 @@ ORCHESTRATOR_SKILLS = (
     "grill-with-docs", "to-spec", "to-tickets", "retro", "wayfinder", "setup-matt-pocock-skills",
 )
 MEMBER_SKILLS = ("tdd", "diagnosing-bugs", "prototype", "research",
-                 "codebase-design")  # tdd leans on codebase-design
+                 "codebase-design",  # tdd leans on codebase-design
+                 "teach")  # typed in a tutor member's pane
 AUDIENCES = {"orchestrator": ORCHESTRATOR_SKILLS, "member": MEMBER_SKILLS}
 
 
