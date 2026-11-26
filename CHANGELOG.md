@@ -27,6 +27,11 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- Permission prompts: a member waiting on one gets the orchestrator a note
+  with the request; `approve <role> [--always]` and `deny <role>` answer it.
+- `agy_allow` in team.toml (team-wide or per agent): command prefixes an
+  Antigravity agent runs without asking, so a failed auto-mode safety check
+  no longer stalls it.
 - Worktrees: `hire --worktree` gives a member its own git worktree and
   branch from the integration branch; `horchestra-team merge <role>` merges
   it after review, `integration [branch]` shows or sets the target, and
