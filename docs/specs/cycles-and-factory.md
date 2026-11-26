@@ -349,10 +349,16 @@ Each slice is a commit set with tests, and each is usable on its own.
 6. **Map: cycle section**: the phase strip, the agent × phase grid, cell
    details, approve with `a`, and the approve plugin action.
 7. **Factory**: `factory init --from`, `hire --from factory`, pinning and
-   upgrade, `ROLE.local.md`, per-member MCPs, and `CATALOG.md`.
+   upgrade, `ROLE.local.md`, per-member MCPs, and `CATALOG.md`. (Done:
+   `hire --from-factory`; proposals are uncommitted edits the human accepts
+   or rejects; `max_turns` is left out, since interactive Claude has no such
+   flag.)
 8. **Retro layers**: evidence.md, cause classification, factory proposals
    and commits, the track record, the lesson offer and tutor handoff, and
-   learning records read at align.
+   learning records read at align. (Done: Horchestra enforces evidence.md,
+   pending proposals, the process cost and the track record; classification,
+   the lesson offer and reading learning records are the orchestrator's
+   instructions.)
 
 ## Out of scope
 

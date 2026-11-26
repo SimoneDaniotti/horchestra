@@ -506,6 +506,45 @@ an Enter on an empty-looking input box cannot send a guessed prompt as
 yours. Claude members may run `git add` and `git commit` without asking;
 cycle tasks ask them to commit the failing test before the code.
 
+### The factory: roles every team is staffed from
+
+The factory is your own git repo of role prompts, skills and MCPs
+(`~/factory`, or `$HORCHESTRA_FACTORY`). Every team is staffed from it, and
+every cycle's retro proposes improvements to it.
+
+```sh
+horchestra-team factory init --from ~/Projects/asana_final_results/team.toml   # seed it once
+horchestra-team factory                     # roles and their track record
+horchestra-team hire econ --from-factory    # or: hire analyst --from-factory econ
+horchestra-team factory accept "📝 docs: econ names row ids in errors"   # you, after a retro
+horchestra-team factory reject              # sets the proposals aside (git stash)
+```
+
+- **A role** is `roles/<role>/ROLE.md` plus a `role.toml` card: purpose, when
+  to use it, kind and model, skills, MCPs, `writes` and the working agreement.
+  Hiring from the factory copies the role into the project, records its
+  version, and brings the agreement, so no onboarding interview is needed.
+- **Project facts** go in the project's `.orchestra/roles/<role>/ROLE.local.md`,
+  which is added after the factory prompt.
+- **`writes`** limits a Claude member's file edits to those paths, through a
+  hook. **`mcps`** gives the member the factory's `mcps/<name>.json` servers.
+- **Proposals:** the retro edits the factory but never commits. You accept
+  or reject, and a cycle cannot close before you do.
+- **Track record:** at close, each factory role's results go into its track
+  record (subtasks, verified first try, reopens), shown in `CATALOG.md`.
+- **glitch-walk:** `factory init` adds the `glitch-walk` skill
+  (Glitch Cat Club, MIT) for the tutor's walks through the project's own code.
+
+A cycle's retro has three layers:
+- **project:** causes per subtask, with quoted evidence in
+  `retro/evidence.md`, which the gate requires;
+- **factory:** the proposals above;
+- **lessons:** up to three topics where you seemed unsure, each offered as
+  a lesson (`teach`) or a walk (`glitch-walk`).
+
+plan.md shows a Process cost line (minutes per phase, approvals, reopens),
+and the retro must propose one simplification for every rule it adds.
+
 ### Permission prompts go to the orchestrator
 
 When a member stops on a permission prompt (Herdr shows it as `blocked`),

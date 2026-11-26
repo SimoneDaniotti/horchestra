@@ -27,6 +27,14 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- The factory (`factory init/show/catalog/add/accept/reject/upgrade`): a home
+  git repo of roles (ROLE.md + role.toml card), skills, MCPs and a track
+  record. `hire --from-factory` copies a role with its version and agreement;
+  `ROLE.local.md` holds project facts; `writes` is enforced by a hook and
+  `mcps` become `--mcp-config`. `init` adds glitch-walk.
+- Three-layer retro: the gate needs `retro/evidence.md` and no pending
+  factory proposals; plan.md gets a Process cost line and a Lessons section;
+  closing a cycle adds each factory role's results to its track record.
 - Cycle conversations: every agent's conversation in a cycle (fired members'
   too) is listed in `sessions.toml`, copied at each phase change so Claude's
   cleanup cannot delete it before the retro, shown by `cycle sessions`, and
