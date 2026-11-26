@@ -344,6 +344,18 @@ def install_kit(report):
     report(("OK       " if "could not" not in line else "NOTE     ") + line)
 
 
+def check_transcript_retention(report):
+    """Cycles keep conversations for their retro; Claude Code deletes old ones itself."""
+    sys.path.insert(0, ROOT)
+    import team
+
+    days = team.claude_cleanup_days()
+    if days < 60:
+        report(f"ADVICE   Claude Code deletes conversations after {days} days; cycles copy theirs at each "
+               "phase change, but for long cycles set \"cleanupPeriodDays\": 90 (or more) in "
+               + os.path.join(team.claude_config_dir(), "settings.json"))
+
+
 # ---- main -------------------------------------------------------------------
 
 
@@ -356,6 +368,7 @@ def main(argv):
         install_kit(report)
         check_integrations(report)
         check_notifications(report)
+        check_transcript_retention(report)
         report("done. Start a team with `claude --agent orchestrator` inside a Herdr pane.")
     elif command == "teardown":
         remove_links(report)
