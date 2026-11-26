@@ -440,6 +440,45 @@ Claude members also get a git guard (adapted from Matt Pocock's
 orchestrator merges and pushes. `git_guard = false` at the top of team.toml
 turns it off. Antigravity members get the rule as an instruction only.
 
+### Cycles: align, plan, implement, verify, retro
+
+A cycle runs one macro task through five phases, recorded in one
+`docs/cycles/<NNN>-<slug>/plan.md`. Each phase has one skill, typed in for the
+orchestrator when the phase opens, and a gate that `horchestra-team cycle
+advance` enforces:
+
+| Phase | Skill | Leaves when |
+|---|---|---|
+| align | `/grill-with-docs` | Goal and Decisions are written, and you approve |
+| plan | `/to-tickets` | every subtask has an owner, a deliverable and an acceptance check, its owner agreed (`cycle agree`), plan.md is committed, and you approve: the plan is tagged `prereg/<NNN>-<slug>` |
+| implement | `tdd` (members) | every subtask is done with `--evidence` |
+| verify | `code-review` | every subtask is verified, and you accept the results |
+| retro | `/retro` | the Retro section is written (`cycle close`) |
+
+```sh
+horchestra-team cycle start "c9 firm-size heterogeneity"
+horchestra-team cycle subtask add --owner econ --deliverable "12 verdict rows" \
+    --check "audit replicates within 5%" --needs 1
+horchestra-team cycle propose          # owners agree or counter
+horchestra-team cycle approve          # you, in your own shell
+horchestra-team assign econ --subtask 2
+horchestra-team done 14 "rows written" --evidence "outputs/c9.csv; pytest 4 passed"
+horchestra-team cycle verify 2 "Spec ok vs check; Standards ok"
+```
+
+State lives in `.orchestra/cycles/<NNN>.json`, and plan.md is rendered from
+it. Agents write only the free-text sections (Goal, Decisions, Team, Retro).
+While a cycle is open:
+
+- `assign` needs `--subtask N` (agreed, with its needs done) or `--adhoc`;
+- `done` on cycle work needs `--evidence`;
+- after the freeze, changes go through `cycle amend`, which you approve.
+
+`cycle approve` refuses when run inside an agent. The approval is logged in
+plan.md with how it was given. This makes it hard for an agent to approve
+for you, but it doesn't make it impossible. `cycles = false` in team.toml
+turns cycles off.
+
 ### Permission prompts go to the orchestrator
 
 When a member stops on a permission prompt (Herdr shows it as `blocked`),

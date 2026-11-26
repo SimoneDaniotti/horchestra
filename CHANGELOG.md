@@ -27,6 +27,11 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- Cycles: `cycle start/advance/approve/close` run one macro task through
+  align, plan, implement, verify and retro, each with one skill typed in for
+  the orchestrator and a gate. Subtasks need their owner's agreement; the
+  approved plan is tagged; `assign --subtask/--adhoc`, `done --evidence`,
+  `cycle verify/reopen/amend`. Recorded in `docs/cycles/<NNN>-<slug>/plan.md`.
 - Permission prompts: a member waiting on one gets the orchestrator a note
   with the request; `approve <role> [--always]` and `deny <role>` answer it.
 - `agy_allow` in team.toml (team-wide or per agent): command prefixes an
