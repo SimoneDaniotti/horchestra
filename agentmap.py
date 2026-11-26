@@ -18,6 +18,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import activity  # noqa: E402
+import board  # noqa: E402
 import herdr_client as hc  # noqa: E402
 import views  # noqa: E402
 
@@ -38,6 +39,10 @@ NOTICE_SECONDS = 6.0
 ZOOM_KINDS = ("claude", "codex")  # agents zoetrope can draw
 DOCK_KEYS = {ord("W"): "top", ord("A"): "left", ord("S"): "bottom", ord("D"): "right"}
 TOGGLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "toggle.py")
+TEAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "team.py")
+BOARD_TASK_ROWS = 6  # task lines shown in the tasks section
+BOARD_SUBTASK_ROWS = 6
+CONFIRM_SECONDS = 5.0  # the second `y` must come within this to approve
 
 
 # ---- data -----------------------------------------------------------------
@@ -163,6 +168,10 @@ def help_lines(overview):
         ("v", "cycle views"),
         ("i", "details box"),
         ("t", "activity plot"),
+        ("o", "tasks: move into the list (Esc back)"),
+        ("c", "cycle: move into its subtasks (Esc back)"),
+        ("y y", "approve the cycle's gate when it waits for you"),
+        ("b", "tasks and cycle sections"),
         ("[ ]", "activity: shorter / longer"),
         ("z", "zoom into agent (zoetrope)"),
         ("W A S D (shift)", "dock " + ("overview" if overview else "maps") + ": top / left / bottom / right"),
@@ -278,6 +287,11 @@ class App:
         self._lanes_cache = (None, [])
         self.signals = {}  # pane_id -> epoch of the last signal seen
         self.flows = []  # [(from key, to key or None for the parent, style, monotonic end)]
+        self.board = board.Board()
+        self.show_board = True
+        self.focus = "map"  # or "tasks" / "cycle": arrows move in that section
+        self.board_sel = {"tasks": 0, "cycle": 0}
+        self.confirm = 0.0  # when `y` was first pressed
 
     # ---- data ---------------------------------------------------------------
 
@@ -308,6 +322,7 @@ class App:
             self.panes = hc.list_panes(self.workspace_id)
             tabs = hc.call_quiet("tab", "list", "--workspace", self.workspace_id) or {}
             self.tabs = {t.get("tab_id"): t.get("label") or "" for t in tabs.get("tabs") or []}
+            self.board.refresh(self.panes)
             self.error = ""
         except hc.HerdrError as exc:
             self.error = str(exc)[:120]
@@ -468,15 +483,17 @@ class App:
         details = DETAILS_ROWS if self.show_details and h >= HEADER_ROWS + FOOTER_ROWS + DETAILS_ROWS + 8 else 0
         footer = FOOTER_ROWS if h > 12 else 0
         lanes, plot = [], 0
+        boardl = self.board_lines(w) if not self.show_help and not self.error else []
+        board_h = min(len(boardl), max(0, h - HEADER_ROWS - footer - details - MAP_MIN_ROWS))
         if self.show_activity and self.order and not self.show_help and not self.error:
             lanes = self.lanes(w)
-            spare = h - HEADER_ROWS - footer - details - MAP_MIN_ROWS - 3  # title, axis, rule
+            spare = h - HEADER_ROWS - footer - details - board_h - MAP_MIN_ROWS - 3  # title, axis, rule
             if spare >= min(MIN_LANES, len(lanes)):
                 lanes = self._lane_window(lanes, spare)
                 plot = len(lanes) + 3
             else:
                 lanes = []
-        top, bottom = HEADER_ROWS, h - footer - details - plot
+        top, bottom = HEADER_ROWS, h - footer - details - plot - board_h
         view_h = max(0, bottom - top)
         self.hits = []
         self.animating = False
@@ -505,8 +522,10 @@ class App:
             self.animating = self.animating or flowing
             self.blit(canvas, boxes, top, view_h, w)
 
+        if board_h:
+            self.draw_board(boardl, bottom, board_h)
         if plot:
-            self.draw_activity(lanes, bottom, w)
+            self.draw_activity(lanes, bottom + board_h, w)
         if details and not self.show_help:
             self.draw_details(h - footer - details, details, w)
         if footer:
@@ -518,7 +537,7 @@ class App:
             else:
                 here = "this space" if self.overview else "this tab"
                 # Most important first: narrow maps cut the end of this line.
-                self.put(h - 1, 1, f"{here}  ? keys  z zoom  wasd move  v view", attr["dim"])
+                self.put(h - 1, 1, f"{here}  ? keys  c cycle  o tasks  z zoom  wasd move  v view", attr["dim"])
         self.last_draw = time.monotonic()
         self.screen.noutrefresh()
         curses.doupdate()
@@ -561,6 +580,50 @@ class App:
         start = max(0, min(i - rows // 2, len(lanes) - rows))
         return lanes[start:start + rows]
 
+    def board_lines(self, w):
+        """[(text, attr)] for the tasks and cycle sections, under the agents."""
+        attr, b, out = self.styles, self.board, []
+        if not self.show_board or self.overview or not b.root:
+            return out
+        items = b.task_items()
+        if items:
+            title = "TASKS" + ("  ↑↓ move · Esc back" if self.focus == "tasks" else "  o")
+            out.append(("── " + title + " " + "─" * w, attr["accent"] if self.focus == "tasks" else attr["dim"]))
+            sel = min(self.board_sel["tasks"], len(items) - 1)
+            start = max(0, min(sel - BOARD_TASK_ROWS + 1, len(items) - BOARD_TASK_ROWS))
+            for i, task in enumerate(items[start:start + BOARD_TASK_ROWS], start):
+                style = attr.get("status:" + {"open": "working", "blocked": "blocked"}.get(task.get("state"), "idle"), 0)
+                if self.focus == "tasks" and i == sel:
+                    style = curses.A_REVERSE
+                out.append((" " + board.task_line(task, w - 2), style))
+        if b.cycle:
+            c = b.cycle
+            title = f"CYCLE {c['id']:03d} · {cycles_size(c)} · {c['title']}"
+            title += "  ↑↓ move · Esc back" if self.focus == "cycle" else "  c"
+            out.append(("── " + board.fit(title, w - 4) + " " + "─" * w,
+                        attr["accent"] if self.focus == "cycle" else attr["dim"]))
+            out.append((" " + board.strip(b, w - 2), attr["name"]))
+            gate, human = b.gate()
+            if human:
+                out.append((" " + board.fit(gate + " · y y approves", w - 2), attr["needs"]))
+            else:
+                out.append((" " + board.fit(gate, w - 2), attr["dim"]))
+            for row in board.grid(b, w - 2):
+                out.append((" " + row, 0))
+            if self.focus == "cycle":
+                subs = b.subtask_items()
+                sel = min(self.board_sel["cycle"], max(0, len(subs) - 1))
+                for i, s in enumerate(subs[:BOARD_SUBTASK_ROWS]):
+                    line = board.fit(f"{s['n']} {s['owner']:<10}{s['status']:<9}{s['deliverable']}", w - 2)
+                    out.append((" " + line, curses.A_REVERSE if i == sel else 0))
+        if b.error:
+            out.append((" " + board.fit(b.error, w - 2), attr["status:blocked"]))
+        return out
+
+    def draw_board(self, lines, y, rows):
+        for i, (text, style) in enumerate(lines[:rows]):
+            self.put(y + i, 0, text, style)
+
     def draw_activity(self, lanes, y, w):
         self.put(y, 0, "─" * w, self.styles["dim"])
         canvas, boxes = views.render_activity(
@@ -599,6 +662,8 @@ class App:
 
     def draw_details(self, y, rows, w):
         attr = self.styles
+        if self.focus in ("tasks", "cycle"):
+            return self.draw_board_details(y, rows, w)
         node = self.node(self.selected)
         pane = self.raw.get(self.selected, {})
         title = f" {node.name} " if node else " "
@@ -625,6 +690,11 @@ class App:
             fields.append(("task", tokens[hc.TOKEN_TASK], None))
         if tokens.get(hc.TOKEN_PROFILE):
             fields.append(("role", tokens[hc.TOKEN_PROFILE], None))
+        role = tokens.get(hc.TOKEN_ROLE)
+        if role and not self.overview:
+            mine = self.board.tasks_for(role)
+            if mine:
+                fields.append(("tasks", "  ".join(f"#{t['id']} {t['text']}" for t in mine), None))
         message = self.message_for(node.key)
         if message:
             fields.append(("last", message, None))
@@ -636,6 +706,30 @@ class App:
             self.put(row, 1, label, attr["dim"])
             for i, part in enumerate(chunk):
                 self.put(row + i, label_w + 1, part, attr.get(style, 0) if style else 0)
+            row += len(chunk)
+
+    def draw_board_details(self, y, rows, w):
+        attr = self.styles
+        if self.focus == "tasks":
+            items = self.board.task_items()
+            item = items[min(self.board_sel["tasks"], len(items) - 1)] if items else None
+            title, fields = (f" task #{item['id']} ", board.task_fields(item)) if item else (" tasks ", [])
+        else:
+            subs = self.board.subtask_items()
+            item = subs[min(self.board_sel["cycle"], len(subs) - 1)] if subs else None
+            title = f" subtask {item['n']} " if item else " cycle "
+            fields = board.subtask_fields(self.board, item["n"]) if item else [("", "no subtasks yet")]
+        self.put(y, 0, "─" * w, attr["dim"])
+        self.put(y, 2, title, attr["accent"] | curses.A_BOLD)
+        row, label_w = y + 1, 7
+        for label, text in fields:
+            budget = y + rows - row
+            if budget <= 0:
+                break
+            chunk = wrap(text, max(8, w - label_w - 2), min(2, budget))
+            self.put(row, 1, label, attr["dim"])
+            for i, part in enumerate(chunk):
+                self.put(row + i, label_w + 1, part)
             row += len(chunk)
 
     # ---- input --------------------------------------------------------------
@@ -705,6 +799,30 @@ class App:
         if hc.call_quiet(*base, "--placement", "tab", "--workspace", workspace, "--focus") is None:
             self.flash("could not open the zoom pane")
 
+    def approve(self):
+        """`y` twice: the human approves the cycle's gate from the map."""
+        b = self.board
+        gate, human = b.gate()
+        if not human:
+            self.flash("nothing to approve: " + gate)
+            return
+        now = time.monotonic()
+        if now - self.confirm > CONFIRM_SECONDS:
+            self.confirm = now
+            self.flash(f"press y again to approve: {cycles_gate(b.cycle)}")
+            return
+        self.confirm = 0.0
+        env = {**os.environ, "HORCHESTRA_APPROVE_ROUTE": "map"}
+        try:
+            proc = subprocess.run([sys.executable, TEAM, "--file", b.team_file, "cycle", "approve"],
+                                  capture_output=True, text=True, timeout=60, env=env)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self.flash(f"approve failed: {exc}")
+            return
+        lines = (proc.stdout + proc.stderr).strip().splitlines()
+        self.flash((lines[-1] if lines else "approved")[:200])
+        self.refresh()
+
     def redock(self, side):
         """Move this view (every map in the space, or the overview) to `side`.
 
@@ -755,6 +873,26 @@ class App:
             return True
         if key == ord("q"):
             return False
+        if key in (ord("o"), ord("c")):
+            section = "tasks" if key == ord("o") else "cycle"
+            self.focus = "map" if self.focus == section else section
+            self.show_board = True
+            return True
+        if key == 27 and self.focus != "map":
+            self.focus = "map"
+            return True
+        if key == ord("y"):
+            self.approve()
+            return True
+        if key == ord("b"):
+            self.show_board = not self.show_board
+            self.focus = "map"
+            return True
+        if self.focus != "map" and key in (curses.KEY_UP, curses.KEY_DOWN, ord("w"), ord("s"), ord("k"), ord("j")):
+            step = -1 if key in (curses.KEY_UP, ord("w"), ord("k")) else 1
+            count = len(self.board.task_items() if self.focus == "tasks" else self.board.subtask_items())
+            self.board_sel[self.focus] = max(0, min(count - 1, self.board_sel[self.focus] + step))
+            return True
         if key in (curses.KEY_UP, ord("w"), ord("k")):
             self.move(-1)
         elif key in (curses.KEY_DOWN, ord("s"), ord("j")):
@@ -830,6 +968,14 @@ class App:
             elif time.monotonic() - self.last_refresh >= POLL_SECONDS:
                 self.refresh()
                 self.draw()
+
+
+def cycles_size(state):
+    return board.cycles.size(state)
+
+
+def cycles_gate(state):
+    return board.cycles.human_gate(state) or "the gate"
 
 
 def make_styles():
