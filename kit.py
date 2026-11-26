@@ -1,10 +1,15 @@
 """Skills kit: Matt Pocock's engineering skills, split between orchestrator and members.
 
-Horchestra keeps a clone of github.com/mattpocock/skills (MIT) under its state
-dir and builds two folders of links into it:
+Horchestra keeps its own copy of the skills it uses from
+github.com/mattpocock/skills (MIT) in `skills-kit/` of this repo, so they can
+be edited like the rest of Horchestra, and builds two folders of links into
+it under its state dir:
 
-    <state>/kit/orchestrator/.claude/skills/<skill>  -> the clone
-    <state>/kit/member/.claude/skills/<skill>        -> the clone
+    <state>/kit/orchestrator/.claude/skills/<skill>  -> skills-kit/...
+    <state>/kit/member/.claude/skills/<skill>        -> skills-kit/...
+
+Nothing is downloaded when agents start. `horchestra-team kit update` copies
+upstream's newer versions over the copy, for the human to review with git diff.
 
 A Claude agent gets its folder with `--add-dir`, which loads those skills for
 that session only, so the human's own skill list is untouched. An
@@ -19,12 +24,13 @@ at the top of team.toml.
 
 import json
 import os
+import re
 import subprocess
-import time
+import tempfile
 
 REPO = "https://github.com/mattpocock/skills.git"
 PLUGIN = "mattpocock-skills"  # its Claude Code plugin name (any marketplace)
-STALE_SECONDS = 3600  # new sessions pull upstream changes at most hourly
+VENDOR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "skills-kit")
 
 ORCHESTRATOR_SKILLS = (
     # it uses these itself
@@ -42,8 +48,9 @@ def root(state_dir):
     return os.path.join(state_dir, "kit")
 
 
-def source(state_dir):
-    return os.path.join(root(state_dir), "mattpocock-skills")
+def source(state_dir=None):
+    """Horchestra's copy of the skills (HORCHESTRA_KIT_SOURCE overrides it, for tests)."""
+    return os.environ.get("HORCHESTRA_KIT_SOURCE") or VENDOR
 
 
 def folder(state_dir, audience):
@@ -52,10 +59,6 @@ def folder(state_dir, audience):
 
 def skills_dir(state_dir, audience):
     return os.path.join(folder(state_dir, audience), ".claude", "skills")
-
-
-def _stamp(state_dir):
-    return os.path.join(root(state_dir), "fetched")
 
 
 def plugin_installed(claude_dir):
@@ -83,7 +86,7 @@ def _find_skills(src):
 
 
 def build(state_dir):
-    """(Re)link each audience's skills from the clone; returns names missing upstream."""
+    """(Re)link each audience's skills from the copy; returns names missing from it."""
     available = _find_skills(source(state_dir))
     missing = []
     for audience, names in AUDIENCES.items():
@@ -106,39 +109,158 @@ def build(state_dir):
     return list(dict.fromkeys(missing))
 
 
-def fetch(state_dir, repo=None, timeout=120):
-    """Clone or update the skills repo and relink; returns a short report line."""
-    repo = repo or os.environ.get("HORCHESTRA_KIT_REPO") or REPO
-    src = source(state_dir)
-    os.makedirs(root(state_dir), exist_ok=True)
-    if os.path.isdir(os.path.join(src, ".git")):
-        cmd = ["git", "-C", src, "pull", "--ff-only", "--quiet"]
-    else:
-        cmd = ["git", "clone", "--depth", "1", "--quiet", repo, src]
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"skills kit: could not fetch {repo} ({exc})"
-    if result.returncode != 0:
-        return f"skills kit: could not fetch {repo}: {(result.stderr or result.stdout).strip()[:300]}"
-    with open(_stamp(state_dir), "w") as fh:
-        fh.write(str(int(time.time())) + "\n")
+def link(state_dir):
+    """Link each audience's skills from Horchestra's copy; returns a short report line."""
+    if not has_source(state_dir):
+        return f"skills kit: no copy at {source(state_dir)}"
     missing = build(state_dir)
-    line = "skills kit: up to date"
+    line = "skills kit: linked from " + source(state_dir)
     if missing:
-        line += "; no longer upstream: " + ", ".join(missing)
+        line += "; missing from the copy: " + ", ".join(missing)
     return line
 
 
-def has_source(state_dir):
-    return os.path.isdir(os.path.join(source(state_dir), ".git"))
+UPSTREAM_FILE = "UPSTREAM.toml"  # in the copy: the upstream repo and the commit it matches
 
 
-def is_stale(state_dir):
+def upstream_base(state_dir=None):
+    """(repo, commit) the copy was last brought level with, or (REPO, None)."""
     try:
-        return time.time() - os.path.getmtime(_stamp(state_dir)) > STALE_SECONDS
+        with open(os.path.join(source(state_dir), UPSTREAM_FILE)) as fh:
+            text = fh.read()
     except OSError:
-        return True
+        return REPO, None
+    found = dict(re.findall(r'^(\w+)\s*=\s*"([^"]*)"', text, re.M))
+    return found.get("repo") or REPO, found.get("commit") or None
+
+
+def _git(*args, cwd=None, timeout=120):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+
+def _skill_dirs(clone, rev):
+    """{name: dir} for every skill at `rev` of the clone."""
+    out = _git("ls-tree", "-r", "--name-only", rev, "--", "skills", cwd=clone).stdout.split()
+    found = {}
+    for path in out:
+        parts = path.split("/")
+        if len(parts) == 4 and parts[3] == "SKILL.md" and parts[1] != "in-progress":
+            found.setdefault(parts[2], "/".join(parts[:3]))
+    return found
+
+
+def _files(clone, rev, folder):
+    if not folder:
+        return {}
+    out = _git("ls-tree", "-r", "--name-only", rev, "--", folder, cwd=clone).stdout.split("\n")
+    return {os.path.relpath(p, folder): p for p in out if p}
+
+
+def _blob(clone, rev, path):
+    result = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=clone, capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def _read(path):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _merge3(ours, base, theirs):
+    """(merged bytes, clean?) via `git merge-file`, keeping conflict markers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for name, data in (("ours", ours), ("base", base or b""), ("theirs", theirs)):
+            paths.append(os.path.join(tmp, name))
+            with open(paths[-1], "wb") as fh:
+                fh.write(data)
+        result = subprocess.run(["git", "merge-file", "-p", "-L", "Horchestra", "-L", "base", "-L", "upstream",
+                                 *paths], capture_output=True)
+    return result.stdout, result.returncode == 0
+
+
+def update(state_dir=None, repo=None, timeout=120):
+    """Merge upstream's changes since the recorded commit into Horchestra's copy.
+
+    Three-way, file by file: what upstream changed and Horchestra did not comes
+    in; Horchestra's own edits stay; where both changed the same lines the file
+    gets conflict markers. Returns (status, line); status is "current",
+    "updated", "conflict", "dirty" or "error".
+    """
+    dest = source(state_dir)
+    base_repo, base = upstream_base(state_dir)
+    repo = repo or os.environ.get("HORCHESTRA_KIT_REPO") or base_repo
+    status = _git("status", "--porcelain", "--", ".", cwd=dest)
+    if status.returncode == 0 and status.stdout.strip():
+        return "dirty", "skills kit: skills-kit/ has uncommitted edits; commit them first, then update"
+    with tempfile.TemporaryDirectory() as tmp:
+        clone = os.path.join(tmp, "skills")
+        try:
+            result = _git("clone", "--quiet", repo, clone, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return "error", f"skills kit: could not fetch {repo} ({exc})"
+        if result.returncode != 0:
+            return "error", f"skills kit: could not fetch {repo}: {(result.stderr or result.stdout).strip()[:300]}"
+        head = _git("rev-parse", "HEAD", cwd=clone).stdout.strip()
+        if base == head:
+            return "current", f"skills kit: up to date with upstream {head[:7]}"
+        if base and _git("cat-file", "-e", base + "^{commit}", cwd=clone).returncode != 0:
+            return "error", f"skills kit: upstream no longer has commit {base[:7]}; merge by hand"
+        before, after, ours = (_skill_dirs(clone, base) if base else {}), _skill_dirs(clone, head), \
+            _find_skills(dest)
+        changed, conflicts, gone = [], [], []
+        for name in dict.fromkeys(ORCHESTRATOR_SKILLS + MEMBER_SKILLS):
+            if name not in after:
+                if name in before:
+                    gone.append(name)  # kept as it is: it is Horchestra's now
+                continue
+            here = ours.get(name) or os.path.join(dest, after[name])
+            old, new = _files(clone, base, before.get(name)) if base else {}, _files(clone, head, after[name])
+            for rel in sorted(set(old) | set(new)):
+                b = _blob(clone, base, old[rel]) if rel in old else None
+                t = _blob(clone, head, new[rel]) if rel in new else None
+                if b == t:
+                    continue
+                path = os.path.join(here, rel)
+                o = _read(path)
+                if o == t:
+                    continue
+                if o == b:  # untouched here: take upstream's version
+                    if t is None:
+                        os.remove(path)
+                    else:
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        with open(path, "wb") as fh:
+                            fh.write(t)
+                    changed.append(f"{name}/{rel}")
+                elif o is None or t is None:
+                    conflicts.append(f"{name}/{rel} (deleted on one side, changed on the other; kept)")
+                else:
+                    merged, clean = _merge3(o, b, t)
+                    with open(path, "wb") as fh:
+                        fh.write(merged)
+                    (changed if clean else conflicts).append(f"{name}/{rel}")
+        license_text = _blob(clone, head, "LICENSE")
+        if license_text and license_text != _read(os.path.join(dest, "LICENSE")):
+            with open(os.path.join(dest, "LICENSE"), "wb") as fh:
+                fh.write(license_text)
+        with open(os.path.join(dest, UPSTREAM_FILE), "w") as fh:
+            fh.write(f'repo = "{repo}"\ncommit = "{head}"\n')
+    build(state_dir)
+    line = f"skills kit: merged upstream {(base or 'start')[:7]}..{head[:7]}"
+    line += f": {len(changed)} file{'s' * (len(changed) != 1)} updated" if changed else ": no kit skill changed"
+    if gone:
+        line += "; no longer upstream (kept here): " + ", ".join(gone)
+    if conflicts:
+        return "conflict", line + "; CONFLICTS to resolve in skills-kit/: " + ", ".join(conflicts)
+    return "updated", line
+
+
+def has_source(state_dir=None):
+    return os.path.isdir(os.path.join(source(state_dir), "skills"))
 
 
 def names(state_dir, audience):

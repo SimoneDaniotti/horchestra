@@ -1,0 +1,35 @@
+#!/bin/sh
+# Before each push of Horchestra: merge Matt Pocock's newer skills into
+# skills-kit/ (three-way, so Horchestra's own edits stay; see kit.py).
+#
+# Upstream unchanged, offline, or uncommitted edits in skills-kit/: the push
+# goes ahead. Upstream changed: the merge is committed on its own and the push
+# stops, so you can look (`git show`) and push again. A conflict stops the push
+# with the files to fix. Skip once with `git push --no-verify`.
+root="$(git rev-parse --show-toplevel)" || exit 0
+python3 - "$root" "$0" <<'PY'
+import os, subprocess, sys
+root = sys.argv[1]
+# kit.py sits next to this hook's real file (.git/hooks/pre-push is a link to it).
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[2]))))
+import kit
+
+status, line = kit.update(os.environ.get("HORCHESTRA_STATE_DIR") or os.path.expanduser("~/.local/state/horchestra"))
+print(line, file=sys.stderr)
+if status in ("current", "error", "dirty"):
+    sys.exit(0)  # never block a push for being offline or mid-edit
+if status == "conflict":
+    print("push stopped: fix the conflict markers, commit skills-kit/, then push again", file=sys.stderr)
+    sys.exit(1)
+_, commit = kit.upstream_base()
+git = lambda *a: subprocess.run(["git", "-C", root, *a], capture_output=True, text=True)
+git("add", "--", "skills-kit")
+done = git("commit", "-q", "-m", f"⬆️ chore: take mattpocock/skills {commit[:7]} into skills-kit", "--", "skills-kit")
+if done.returncode != 0:
+    print("could not commit the merged skills: " + (done.stderr or done.stdout).strip(), file=sys.stderr)
+    sys.exit(1)
+print("push stopped: Matt Pocock's skill updates are now commit "
+      + git("rev-parse", "--short", "HEAD").stdout.strip()
+      + " (see `git show`); push again to include them", file=sys.stderr)
+sys.exit(1)
+PY

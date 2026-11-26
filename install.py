@@ -350,15 +350,15 @@ def check_notifications(report):
 
 
 def install_kit(report):
-    """Download the shared skills kit (mattpocock/skills) for orchestrators and members."""
+    """Link the skills kit (Horchestra's copy of mattpocock/skills) for orchestrators and members."""
     if os.environ.get("HORCHESTRA_KIT_AUTO") == "0":
         return
     sys.path.insert(0, ROOT)
     import kit
     import team
 
-    line = kit.fetch(team.STATE_DIR)
-    report(("OK       " if "could not" not in line else "NOTE     ") + line)
+    line = kit.link(team.STATE_DIR)
+    report(("OK       " if "missing" not in line and "no copy" not in line else "NOTE     ") + line)
 
 
 def check_transcript_retention(report):

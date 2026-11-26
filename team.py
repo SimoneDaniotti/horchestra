@@ -944,18 +944,12 @@ def kit_dirs(team, audience):
 
 
 def refresh_kit(team, log=print):
-    """Fetch the skills kit for a new session: now if missing, else in the background when stale."""
+    """Link the skills kit from Horchestra's copy for a new session (no download)."""
     if not kit_enabled(team) or os.environ.get("HORCHESTRA_KIT_AUTO") == "0":
         return
-    if not kit.has_source(STATE_DIR):
-        log(kit.fetch(STATE_DIR))
-    elif kit.is_stale(STATE_DIR):
-        import subprocess
-
-        os.makedirs(STATE_DIR, exist_ok=True)
-        with open(os.path.join(STATE_DIR, "kit.log"), "a") as out:
-            subprocess.Popen([sys.executable, os.path.realpath(__file__), "kit", "update"],
-                             stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+    line = kit.link(STATE_DIR)
+    if "missing" in line or "no copy" in line:
+        log(line)
 
 
 def orchestrator_settings(space, team):
@@ -2390,9 +2384,12 @@ def cmd_merge(args):
 
 
 def cmd_kit(args):
-    """Show the skills kit, or fetch the latest from upstream."""
+    """Show the skills kit, or copy upstream's newer versions over Horchestra's copy."""
     if args.action == "update":
-        print(kit.fetch(STATE_DIR))
+        status, line = kit.update(STATE_DIR)
+        print(line)
+        if status in ("conflict", "error", "dirty"):
+            raise SystemExit(1)
         return
     enabled = True
     try:
@@ -2400,9 +2397,9 @@ def cmd_kit(args):
         enabled = kit_enabled(space.team)
     except TeamError:
         pass
-    print(f"skills kit: {kit.REPO}")
+    print(f"skills kit: Horchestra's copy in {kit.source(STATE_DIR)} (from {kit.REPO}); edit it there")
     if not kit.has_source(STATE_DIR):
-        print("  not downloaded yet: run `horchestra-team kit update` (or start an orchestrator)")
+        print("  the copy is missing")
         return
     if kit.plugin_installed(claude_config_dir()):
         print(f"  the {kit.PLUGIN} Claude Code plugin is installed, so Claude agents already have every skill;"
@@ -2412,7 +2409,8 @@ def cmd_kit(args):
     for audience in kit.AUDIENCES:
         have = kit.names(STATE_DIR, audience)
         print(f"  {audience}: {', '.join(have) or '(none)'}")
-    print("  new sessions pull upstream changes (at most hourly); restart or respawn running agents to load them")
+    print("  `kit update` copies upstream's newer versions over it, for review with git diff; restart or "
+          "respawn running agents to load changes")
 
 
 def cmd_memory(args):
