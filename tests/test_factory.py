@@ -49,6 +49,11 @@ class FactoryModuleTest(unittest.TestCase):
         with self.assertRaises(factory.FactoryError):
             factory.init(self.path, fetch=False)
 
+    def test_caches_left_by_skill_scripts_are_not_proposals(self):
+        factory.commit(self.path, "init")
+        write(os.path.join(self.path, "skills", "glitch-walk", "src", "__pycache__", "build.cpython-311.pyc"), "x")
+        self.assertEqual(factory.dirty(self.path), "")
+
     def test_install_copies_the_role_its_skills_and_a_version_marker(self):
         seed_role(self.path)
         write(os.path.join(self.path, "skills", "deck-check", "SKILL.md"), "---\nname: deck-check\n---\n")
@@ -188,6 +193,37 @@ class FactoryJourneyTest(JourneyCase):
         stash = subprocess.run(["git", "-C", self.factory, "stash", "list"], capture_output=True, text=True).stdout
         self.assertIn("rejected proposals", stash)
         self.assertIn("now uses econ@", self.ok("factory", "upgrade", "econ"))
+
+    def test_the_index_shows_which_project_uses_which_role(self):
+        # A retro proposal is pending: Horchestra's bookkeeping must not commit it.
+        with open(os.path.join(self.factory, "roles", "econ", "ROLE.md"), "a") as fh:
+            fh.write("\npending proposal\n")
+        self.hire("analyst", "first task", "--from-factory", "econ")
+        index = factory.read_index(self.factory, "proj")
+        self.assertTrue(index["analyst"].startswith("econ@"))
+        self.assertEqual(factory.users(self.factory, "econ")[0][:2], ("proj", "analyst"))
+        with open(os.path.join(self.factory, "CATALOG.md")) as fh:
+            self.assertIn("Used by: proj (as analyst) @", fh.read())
+        self.assertIn("roles/econ/ROLE.md", factory.dirty(self.factory))  # still uncommitted
+        log = subprocess.run(["git", "-C", self.factory, "log", "--format=%s"], capture_output=True, text=True).stdout
+        self.assertIn("proj uses econ@", log)
+        self.ok("factory", "reject", pane=self.human)
+        self.ok("fire", "analyst")
+        self.assertEqual(factory.read_index(self.factory, "proj"), {})
+        self.assertIn("used by: no project yet", self.ok("factory"))
+
+    def test_reject_one_file_keeps_the_others_and_notes_reach_orchestrators(self):
+        with open(os.path.join(self.factory, "roles", "econ", "ROLE.md"), "a") as fh:
+            fh.write("\nproposal A\n")
+        write(os.path.join(self.factory, "orchestrator", "file-rewrites.md"),
+              "When a deliverable rewrites a file, ask about its permissions.\n")
+        out = self.ok("factory", "reject", "roles/econ/ROLE.md", pane=self.human)
+        self.assertIn("rejected roles/econ/ROLE.md", out)
+        self.assertIn("orchestrator/", factory.dirty(self.factory))
+        self.assertNotIn("roles/econ", factory.dirty(self.factory))
+        self.ok("factory", "accept", "📝 docs: ask about file permissions", pane=self.human)
+        self.assertIn("factory notes for orchestrators", self.ok("flow"))
+        self.assertIn("file-rewrites.md", self.ok("flow"))
 
     def test_init_from_a_project_seeds_its_roles(self):
         other = os.path.join(self.tmp, "other-factory")

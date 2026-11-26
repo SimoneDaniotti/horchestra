@@ -2168,6 +2168,9 @@ def flow_lines(space):
     """What the orchestrator should offer the human now, one line per prompt."""
     orch = space.team["orchestrator"]
     lines = cycle_lines(space)
+    notes = factory_notes()
+    if notes:
+        lines.append("factory notes for orchestrators (read them now and follow them): " + ", ".join(notes))
     found = commit_skill(space.team)
     if found:
         lines.append(f"commits: everyone, you included, commits only through the `{found[0]}` skill; members "
@@ -2486,6 +2489,8 @@ def cmd_hire(args):
             "`horchestra-team sync`") from exc
     space.team = load(space.team_file)  # sync recorded the new member's session
     record_cycle_sessions(space)
+    if member.get("factory"):
+        factory_use(space, args.role, member["factory"])
     show_maps(space)
     pane = space.pane(args.role)
     print(f"hired {args.role}: agent {space.agent_name(args.role)} in pane {pane['pane_id'] if pane else '?'}"
@@ -2521,6 +2526,8 @@ def cmd_fire(args):
     entry = space.entry(role)
     # Keep its conversation for the open cycle's retro before it leaves team.toml.
     record_cycle_sessions(space, ended=role, hold=True)
+    if entry.get("factory"):
+        factory_use(space, role, None)
     team["member"] = [m for m in team["member"] if m["role"] != role]
     save(space.team_file, team)
     if pane:
@@ -2567,15 +2574,19 @@ PHASE_GUIDE = {
     "verify": ("Review each done subtask with the code-review skill: Standards, and Spec against "
                "the frozen plan and its acceptance check. Then `horchestra-team cycle verify N "
                "\"<what you checked>\"` (it re-runs the check command), or `cycle reopen N \"<why>\"` "
-               "and assign it again. {after_verify}"),
+               "and assign it again. Offer the human `horchestra-team view subtask N` to see what a "
+               "subtask changed. {after_verify}"),
     "retro": ("Run the retro (/retro typed in for you) over this cycle, in three layers (see \"Retro\" "
               "in your instructions): (1) project: what went wrong per subtask and its one cause, in the "
               "Retro section of {plan}, with the quoted passages you relied on in retro/evidence.md next "
-              "to it; (2) factory: changes to role prompts, skills or tools as uncommitted edits in the "
-              "factory, which the human accepts or rejects; (3) lessons: where the human seemed unsure, "
+              "to it; (2) factory: always prepare proposals, uncommitted: `factory add ROLE` for roles made "
+              "here that worked, edits to factory roles that caused problems, and rules for orchestrators in "
+              "orchestrator/<topic>.md; then show them with `horchestra-team view factory` for the human to "
+              "accept or reject; (3) lessons: where the human seemed unsure, "
               "offer up to three topics as a lesson (teach) or a walk (glitch-walk). Read plan.md's Process "
               "cost line and propose one simplification for every rule you add. `horchestra-team cycle "
-              "sessions` lists every conversation of the cycle. Then `horchestra-team cycle close`."),
+              "sessions` lists every conversation of the cycle. Before the human decides on factory "
+              "proposals, offer `horchestra-team view factory`. Then `horchestra-team cycle close`."),
     "closed": "The cycle is closed. Start the next one with `horchestra-team cycle start \"<title>\"`.",
 }
 LIGHT_PLAN_GUIDE = ("This is a light cycle: align and plan are one conversation. Run /grill-with-docs "
@@ -2828,6 +2839,34 @@ def claude_cleanup_days():
     return value if isinstance(value, int) else 30
 
 
+def factory_notes():
+    """The factory's accepted rules for orchestrators: orchestrator/*.md paths."""
+    if not factory.exists():
+        return []
+    folder = os.path.join(factory.root(), "orchestrator")
+    try:
+        return [os.path.join(folder, n) for n in sorted(os.listdir(folder)) if n.endswith(".md")]
+    except OSError:
+        return []
+
+
+def factory_use(space, member, ref):
+    """Keep the factory's index of which project uses which role, and commit just that."""
+    if not factory.exists():
+        return
+    path = factory.root()
+    project = os.path.basename(space.root)
+    try:
+        index = factory.use(path, project, member, ref, root=space.root)
+        if index:
+            factory.catalog(path)
+            what = f"uses {ref} as {member}" if ref else f"no longer uses {member}"
+            factory.commit(path, f"📝 docs: {project} {what}",
+                           files=[index, os.path.join(path, "CATALOG.md")])
+    except factory.FactoryError as exc:
+        print(f"note: could not update the factory index: {exc}")
+
+
 def factory_problems(space, state):
     """Retro gate: factory proposals must be accepted or rejected by the human first."""
     if state["phase"] != "retro" or not factory.exists():
@@ -2862,8 +2901,10 @@ def record_track(space, state):
         done.append(name)
     if done:
         factory.catalog()
+        files = [os.path.join(factory.root(), "record", f"{n}.csv") for n in done]
         factory.commit(factory.root(), f"📝 docs: record cycle {state['id']:03d} of "
-                                       f"{os.path.basename(space.root)} for {', '.join(done)}")
+                                       f"{os.path.basename(space.root)} for {', '.join(done)}",
+                       files=files + [os.path.join(factory.root(), "CATALOG.md")])
     return done
 
 
@@ -2910,8 +2951,11 @@ def cmd_factory(args):
             print(f"factory: {path} @ {factory.version(path)}" + (" (uncommitted proposals)" if factory.dirty(path) else ""))
             for name in factory.roles(path):
                 card = factory.read_role(path, name)
+                used = ", ".join(sorted({p for p, _, _ in factory.users(path, name)})) or "no project yet"
                 print(f"  {name:<14}{(card.get('purpose') or '')[:70]}")
-                print(f"  {'':<14}{factory.track_line(factory.record_rows(path, name))}")
+                print(f"  {'':<14}used by: {used} · {factory.track_line(factory.record_rows(path, name))}")
+            if not factory.roles(path):
+                print("  no roles yet: orchestrators propose them with `horchestra-team factory add ROLE`")
         elif action == "catalog":
             factory.catalog(path)
             print(f"wrote {os.path.join(path, 'CATALOG.md')} (uncommitted)")
@@ -2938,8 +2982,15 @@ def cmd_factory(args):
                 factory.commit(path, message)
                 print(f"accepted: {message}")
             else:
-                factory.git(path, "stash", "push", "-u", "-m", f"horchestra: rejected proposals {tasks.stamp()}")
-                print("rejected; the proposals are kept in `git -C " + path + " stash list` if you change your mind")
+                only = [os.path.relpath(os.path.abspath(os.path.join(path, p)), path) if not os.path.isabs(p)
+                        else os.path.relpath(p, path) for p in (args.paths or [])]
+                if any(p.startswith("..") for p in only):
+                    raise TeamError("reject takes paths inside the factory")
+                factory.git(path, "stash", "push", "-u", "-m", f"horchestra: rejected proposals {tasks.stamp()}",
+                            *(["--"] + only if only else []))
+                left = factory.dirty(path)
+                print(f"rejected {', '.join(only) if only else 'all proposals'}; kept in `git -C {path} stash list`"
+                      + (f"; still pending:\n{left}" if left else ""))
         elif action == "upgrade":
             space, _ = resolve_space(args.file)
             entry = space.entry(args.role)
@@ -2953,6 +3004,7 @@ def cmd_factory(args):
             _, ver = factory.install_role(path, name, os.path.join(roles.roles_root(space.root), entry["role"]))
             entry["factory"] = f"{name}@{ver}"
             save(space.team_file, space.team)
+            factory_use(space, entry["role"], entry["factory"])
             print(f"{entry['role']} now uses {name}@{ver}; `horchestra-team respawn {entry['role']}` applies it")
     except factory.FactoryError as exc:
         raise TeamError(str(exc)) from exc
@@ -3673,10 +3725,12 @@ def main(argv=None):
     fadd.add_argument("--as", dest="as_name", help="name in the factory (default: the role)")
     faccept = factory_sub.add_parser("accept", help="the human commits the factory's pending proposals")
     faccept.add_argument("message", nargs="+")
-    factory_sub.add_parser("reject", help="the human sets the pending proposals aside (git stash)")
+    freject = factory_sub.add_parser("reject", help="the human sets pending proposals aside (git stash), all or by path")
+    freject.add_argument("paths", nargs="*", help="files or folders in the factory (default: all proposals)")
     fup = factory_sub.add_parser("upgrade", help="move a member to the factory's current version of its role")
     fup.add_argument("role")
-    factory_p.set_defaults(func=cmd_factory, from_team=None, no_fetch=False, role=None, as_name=None, message=None)
+    factory_p.set_defaults(func=cmd_factory, from_team=None, no_fetch=False, role=None, as_name=None, message=None,
+                           paths=None)
     cycle_p = sub.add_parser("cycle", help="one macro task through align, plan, implement, verify, retro")
     cycle_sub = cycle_p.add_subparsers(dest="action")
     cycle_sub.add_parser("show", help="phase, gate and subtasks of the open (or last) cycle")

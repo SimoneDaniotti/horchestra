@@ -12,6 +12,7 @@ repo the human owns (default `~/factory`, or $HORCHESTRA_FACTORY):
     skills/<skill>/            shared skills a role.toml can list
     mcps/<name>.json           MCP server configs ({"mcpServers": {...}})
     rules/ orchestrator/ overlays/          shared instructions
+    projects/<project>.toml    which roles each project uses: member = "role@commit"
     record/<role>.csv          track record per role version
 
 `hire --from-factory` copies a role into the project's `.orchestra/roles/`
@@ -30,7 +31,7 @@ import tempfile
 import time
 import tomllib
 
-FOLDERS = ("roles", "skills", "mcps", "rules", "orchestrator", "overlays", "record")
+FOLDERS = ("roles", "projects", "skills", "mcps", "rules", "orchestrator", "overlays", "record")
 LOCAL_MD = "ROLE.local.md"
 MARKER = "FACTORY"  # in a project role folder: "<role>@<commit>"
 ROLE_FIELDS = ("purpose", "use_when", "avoid", "kind", "model", "skills", "uses_skills",
@@ -72,7 +73,15 @@ def dirty(path=None):
 
 
 def commit(path, message, files=None):
-    git(path, "add", "-A", *(["--"] + list(files) if files else []))
+    """Commit everything, or only `files` (Horchestra's own bookkeeping), never a proposal with them."""
+    if files:
+        files = [os.path.relpath(f, path) if os.path.isabs(f) else f for f in files]
+        git(path, "add", "-A", "--", *files)
+        if git(path, "diff", "--cached", "--quiet", "--", *files, check=False).returncode == 0:
+            return False
+        git(path, "commit", "-q", "-m", message, "--", *files)
+        return True
+    git(path, "add", "-A")
     if git(path, "diff", "--cached", "--quiet", check=False).returncode == 0:
         return False
     git(path, "commit", "-q", "-m", message)
@@ -213,6 +222,68 @@ def install_role(path, name, dest):
     return data, ver
 
 
+# ---- projects ---------------------------------------------------------------
+
+
+def index_path(path, project):
+    return os.path.join(path, "projects", f"{re.sub(r'[^A-Za-z0-9_.-]', '-', project)}.toml")
+
+
+def read_index(path, project):
+    """{member role: "factory_role@commit"} for one project."""
+    try:
+        with open(index_path(path, project), "rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise FactoryError(f"cannot read {index_path(path, project)}: {exc}") from exc
+    roles_ = data.get("roles")
+    return {k: v for k, v in roles_.items() if isinstance(v, str)} if isinstance(roles_, dict) else {}
+
+
+def write_index(path, project, members, root=None):
+    file = index_path(path, project)
+    os.makedirs(os.path.dirname(file), exist_ok=True)
+    lines = [f"# Factory roles used by {project}" + (f" ({root})" if root else "") + ".",
+             "# Kept by Horchestra: hire --from-factory, factory upgrade and fire update it.", "",
+             "[roles]"]
+    lines += [f"{json.dumps(member)} = {json.dumps(ref)}" for member, ref in sorted(members.items())]
+    with open(file, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return file
+
+
+def use(path, project, member, ref, root=None):
+    """Record that `project`'s `member` runs factory role `ref` ("role@commit"); None removes it."""
+    members = read_index(path, project)
+    if ref is None:
+        if member not in members:
+            return None
+        members.pop(member)
+    else:
+        members[member] = ref
+    return write_index(path, project, members, root)
+
+
+def users(path, name):
+    """[(project, member, version)] of every project using factory role `name`."""
+    out = []
+    try:
+        files = sorted(os.listdir(os.path.join(path, "projects")))
+    except OSError:
+        return out
+    for file in files:
+        if not file.endswith(".toml"):
+            continue
+        project = file[:-5]
+        for member, ref in read_index(path, project).items():
+            role, _, ver = ref.partition("@")
+            if role == name:
+                out.append((project, member, ver))
+    return out
+
+
 def mcp_config(path, names, out):
     """Merge the factory's mcps/<name>.json files into one --mcp-config file."""
     servers = {}
@@ -284,6 +355,9 @@ def catalog(path=None):
             out.append(f"- MCPs: {', '.join(data['mcps'])}")
         if data.get("writes"):
             out.append(f"- Writes only: {', '.join(data['writes'])}")
+        used = users(path, name)
+        out.append("- Used by: " + (", ".join(f"{p}" + (f" (as {m})" if m != name else "") + f" @ {v}"
+                                              for p, m, v in used) if used else "no project yet"))
         out.append(f"- Track record: {track_line(record_rows(path, name))}")
         out.append("")
     text = "\n".join(out)
@@ -305,6 +379,21 @@ or reject (`horchestra-team factory reject`).
 Keep project facts out of here: they belong in the project's
 `.orchestra/roles/<role>/ROLE.local.md`.
 """
+
+
+IGNORE = "__pycache__/\n*.pyc\n.DS_Store\n"
+
+
+def ensure_ignore(path):
+    """Keep caches that skills' scripts leave behind from looking like proposals; True if written."""
+    file = os.path.join(path, ".gitignore")
+    have = open(file).read() if os.path.isfile(file) else ""
+    missing = [line for line in IGNORE.splitlines() if line not in have.splitlines()]
+    if not missing:
+        return False
+    with open(file, "a") as fh:
+        fh.write(("" if not have or have.endswith("\n") else "\n") + "\n".join(missing) + "\n")
+    return True
 
 
 def fetch_glitch_walk(path):
@@ -338,6 +427,7 @@ def init(path=None, fetch=True):
             open(keep, "w").close()
     with open(os.path.join(path, "README.md"), "w") as fh:
         fh.write(README)
+    ensure_ignore(path)
     if not os.path.isdir(os.path.join(path, ".git")):
         git(path, "init", "-q")
     notes = [fetch_glitch_walk(path)] if fetch else []
