@@ -280,3 +280,104 @@ class IdleNoticeTest(JourneyCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+AGY_PROMPT = """● Ran 3 commands (ctrl+o to expand)
+
+Command
+──────────────────────────────────────────────
+
+Reason: the auto-run safety check did not complete
+Requesting permission for:
+   uv run python outputs/audit/c8/replicate_c8.py
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'uv run python'
+  3. Yes, and always allow for commands that start with 'uv run python' (Persist to settings.json)
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                         auto · horchestra-audit (Gemini 4 Neon · high)"""
+
+CLAUDE_PROMPT = """╭──────────────────────────────────────────╮
+│ Bash command                             │
+│                                          │
+│   rm -rf build                           │
+│                                          │
+│ Do you want to proceed?                  │
+│   1. Yes                                 │
+│ ❯ 2. Yes, and don't ask again for rm commands in /x │
+│   3. No, and tell Claude what to do differently (esc) │
+╰──────────────────────────────────────────╯"""
+
+
+class PermissionPromptTest(unittest.TestCase):
+    def test_reads_an_antigravity_prompt(self):
+        request, options, cursor = team.permission_prompt(AGY_PROMPT)
+        self.assertIn("Requesting permission for: uv run python outputs/audit/c8/replicate_c8.py", request)
+        self.assertIn("Reason: the auto-run safety check did not complete", request)
+        self.assertNotIn("Ran 3 commands", request)
+        self.assertEqual((len(options), cursor, team._always_option(options)), (4, 1, 2))
+
+    def test_reads_a_claude_prompt(self):
+        request, options, cursor = team.permission_prompt(CLAUDE_PROMPT)
+        self.assertEqual(request, "Bash command rm -rf build Do you want to proceed?")
+        self.assertEqual((cursor, team._always_option(options)), (2, 2))
+
+    def test_other_numbered_lists_are_not_prompts(self):
+        self.assertIsNone(team.permission_prompt("Plan:\n1. Install deps\n2. Run tests"))
+        self.assertIsNone(team.permission_prompt(""))
+
+
+class PermissionAnswerTest(JourneyCase):
+    def setUp(self):
+        super().setUp()
+        self.init_team()
+        self.fe = self.hire("fe", "checkout page")
+        self.herdr.set_screen(self.fe, AGY_PROMPT)
+        self.herdr.set_status(self.fe, "blocked")
+
+    def fire_hook(self, status="blocked"):
+        event = {"data": {"pane_id": self.fe, "agent_status": status}}
+        with mock.patch.dict(os.environ, {"HERDR_PLUGIN_EVENT_JSON": json.dumps(event)}):
+            self.ok("hook-status", pane=self.fe)
+
+    def notes(self):
+        return [p for p in self.herdr.prompts_to(self.orch) if "waiting for permission" in p]
+
+    def test_a_blocked_member_brings_the_orchestrator_its_request(self):
+        self.fire_hook()
+        note, = self.notes()
+        self.assertIn("fe is waiting for permission", note)
+        self.assertIn("uv run python outputs/audit/c8/replicate_c8.py", note)
+        self.assertIn("horchestra-team approve fe` (or `--always`", note)
+        self.assertIn("horchestra-team deny fe", note)
+
+    def test_no_note_without_a_prompt_on_screen(self):
+        self.herdr.set_screen(self.fe, "Plan:\n1. Install deps")
+        self.fire_hook()
+        self.assertEqual(self.notes(), [])
+
+    def test_approve_once_always_and_deny_send_the_right_keys(self):
+        self.assertIn("approved once: fe", self.ok("approve", "fe"))
+        self.assertIn("approved (always", self.ok("approve", "fe", "--always"))
+        self.assertIn("denied: fe", self.ok("deny", "fe"))
+        keys = [k for pane, k in self.herdr.sent_keys if pane == self.fe]
+        self.assertEqual(keys[-3:], [["enter"], ["down", "enter"], ["escape"]])
+
+    def test_cursor_position_is_respected(self):
+        self.herdr.set_screen(self.fe, CLAUDE_PROMPT)
+        self.ok("approve", "fe")
+        self.assertEqual(self.herdr.sent_keys[-1], (self.fe, ["up", "enter"]))
+
+    def test_refuses_without_a_prompt_or_from_a_member(self):
+        self.herdr.set_screen(self.fe, "all done")
+        code, _, err = self.run_team("approve", "fe")
+        self.assertEqual(code, 1)
+        self.assertIn("not waiting on a permission prompt", err)
+        self.herdr.set_screen(self.fe, AGY_PROMPT)
+        other = self.hire("be", "api")
+        code, _, err = self.run_team("approve", "fe", pane=other)
+        self.assertIn("only the orchestrator or the human", err)
+        self.assertEqual([k for p, k in self.herdr.sent_keys if p == self.fe], [])

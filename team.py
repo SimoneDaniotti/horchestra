@@ -2194,6 +2194,35 @@ def cmd_integration(args):
                   f"{len(commits)} commit{'s' * (len(commits) != 1)} not merged")
 
 
+def cmd_answer(args):
+    """Answer a member's permission prompt: approve once, always, or deny."""
+    space, me = resolve_space(args.file)
+    caller = tokens_of(me).get(hc.TOKEN_ROLE) if me else None
+    if caller and caller != ORCHESTRATOR and space.entry(caller):
+        raise TeamError("only the orchestrator or the human answers a member's permission prompt")
+    role = next((m["role"] for m in space.team["member"] if m["role"].lower() == args.role.lower()), None)
+    if role is None:
+        raise TeamError(f"{args.role} is not on the team (see `horchestra-team status`)")
+    pane = space.pane(role)
+    if not pane or not pane.get("agent"):
+        raise TeamError(f"{role} has no running agent")
+    found = permission_prompt(hc.read_text(pane["pane_id"], lines=PROMPT_CONTEXT + 10, source="detection"))
+    if not found:
+        raise TeamError(f"{role} is not waiting on a permission prompt")
+    request, options, cursor = found
+    if args.deny:
+        keys, what = ["escape"], "denied"
+    else:
+        target = _always_option(options) if args.always else 1
+        if target is None:
+            raise TeamError(f"{role}'s prompt has no \"always allow\" option; approve it once instead")
+        step = "down" if target > cursor else "up"
+        keys = [step] * abs(target - cursor) + ["enter"]
+        what = "approved (always in this conversation)" if args.always else "approved once"
+    hc.call("pane", "send-keys", pane["pane_id"], *keys)
+    print(f"{what}: {role}: {request or '(no request text)'}")
+
+
 def cmd_merge(args):
     """Merge a worktree member's branch into the integration branch."""
     space, _ = resolve_space(args.file)
@@ -2537,6 +2566,10 @@ def cmd_tasks(args):
 NUDGE_GRACE = 3.0  # seconds for a `done` run at the end of the turn to land
 NUDGE_EVERY = 600  # at most one notice per task per this many seconds
 IDLE_STATES = ("idle", "done")
+# A permission menu line: optional cursor, number, label ("> 1. Yes, run command").
+PROMPT_OPTION_RE = re.compile(r"^\s*(?:│\s*)?([>❯›])?\s*(\d)\.\s+(\S.*?)\s*│?\s*$")
+PROMPT_CONTEXT = 14  # lines above the menu searched for the request
+PROMPT_CHARS = 500  # request text passed to the orchestrator
 
 
 def event_pane_status(raw):
@@ -2569,10 +2602,80 @@ def team_of_pane(pane):
     return space, role
 
 
+def permission_prompt(text):
+    """(request, options, cursor) when `text` ends on a permission prompt, else None.
+
+    A prompt is a numbered menu whose first option is "Yes" (Claude and
+    Antigravity both draw one); `options` maps number -> label, `cursor` is
+    the highlighted number and `request` the lines above the menu.
+    """
+    lines = text.rstrip().splitlines()
+    options, cursor, first = {}, None, None
+    for i, line in enumerate(lines):
+        m = PROMPT_OPTION_RE.match(line)
+        if not m:
+            continue
+        number = int(m.group(2))
+        if number == 1:
+            options, cursor, first = {}, None, i  # the last menu on screen wins
+        if first is None:
+            continue
+        options[number] = m.group(3).strip()
+        if m.group(1):
+            cursor = number
+    if first is None or not options.get(1, "").lower().startswith("yes"):
+        return None
+    above = []
+    for line in reversed(lines[max(0, first - PROMPT_CONTEXT):first]):
+        line = line.strip().strip("│").strip()
+        if line and set(line) <= set("─━-═╭╮ "):  # a rule or box top: the request starts below
+            if above:
+                break
+            continue
+        above.insert(0, line)
+    request = " ".join(part for part in above if part)[:PROMPT_CHARS]
+    return request, options, cursor or 1
+
+
+def _always_option(options):
+    return next((n for n, label in sorted(options.items())
+                 if n > 1 and label.lower().startswith("yes") and ("always" in label.lower()
+                                                                   or "don't ask" in label.lower())), None)
+
+
+def blocked_notice(space, role, pane_id):
+    """Tell the orchestrator that `role` waits on a permission prompt."""
+    time.sleep(NUDGE_GRACE)
+    pane = (hc.call_quiet("pane", "get", pane_id) or {}).get("pane") or {}
+    if pane.get("agent_status") != "blocked":
+        return
+    found = permission_prompt(hc.read_text(pane_id, lines=PROMPT_CONTEXT + 10, source="detection"))
+    orch = space.pane(ORCHESTRATOR)
+    if not found or not orch or not orch.get("agent"):
+        return
+    request, options, _ = found
+    always = " (or `--always` to allow it for the rest of its conversation)" if _always_option(options) else ""
+    note = (f"[horchestra] {role} is waiting for permission: {request or '(see its pane)'}. "
+            f"If this is within {role}'s brief and safe, run `horchestra-team approve {role}`{always}; "
+            f"otherwise run `horchestra-team deny {role}` and message it why. Anything destructive, "
+            f"a push, or outside the project: ask the human with `horchestra-team report --needs-you`.")
+    try:
+        prompt(orch["pane_id"], note)
+    except hc.HerdrError as exc:
+        raise TeamError(f"could not tell the orchestrator that {role} waits for permission: {exc}") from exc
+    print(f"told the orchestrator: {role} waits for permission")
+
+
 def cmd_hook_status(_args):
-    """Event hook: a member went idle while it still has an open task."""
+    """Event hook: a member went idle with an open task, or waits for permission."""
     pane_id, status = event_pane_status(os.environ.get("HERDR_PLUGIN_EVENT_JSON"))
-    if not pane_id or status not in IDLE_STATES:
+    if not pane_id or status not in (*IDLE_STATES, "blocked"):
+        return
+    if status == "blocked":
+        pane = (hc.call_quiet("pane", "get", pane_id) or {}).get("pane") or {}
+        space, role = team_of_pane(pane)
+        if space:
+            blocked_notice(space, role, pane_id)
         return
     pane = hc.call_quiet("pane", "get", pane_id)
     pane = (pane or {}).get("pane") or {}
@@ -2696,6 +2799,14 @@ def main(argv=None):
     merge_p = sub.add_parser("merge", help="merge a worktree member's branch into the integration branch")
     merge_p.add_argument("role")
     merge_p.set_defaults(func=cmd_merge)
+    approve = sub.add_parser("approve", help="approve a member's waiting permission prompt")
+    approve.add_argument("role")
+    approve.add_argument("--always", action="store_true",
+                         help="pick the prompt's \"always allow in this conversation\" option")
+    approve.set_defaults(func=cmd_answer, deny=False)
+    deny = sub.add_parser("deny", help="refuse a member's waiting permission prompt")
+    deny.add_argument("role")
+    deny.set_defaults(func=cmd_answer, deny=True, always=False)
     flow = sub.add_parser("flow", help="show which skills to offer the human now, or record an answer")
     flow.add_argument("action", nargs="?", choices=("setup-declined", "setup-ask", "retro-done"))
     flow.set_defaults(func=cmd_flow)
@@ -2759,7 +2870,7 @@ def main(argv=None):
     tasks_p.add_argument("--all", action="store_true", help="include done and cancelled tasks")
     tasks_p.add_argument("--role")
     tasks_p.set_defaults(func=cmd_tasks)
-    sub.add_parser("hook-status", help="event hook: notice members idle with open tasks").set_defaults(
+    sub.add_parser("hook-status", help="event hook: notice members idle with open tasks or waiting for permission").set_defaults(
         func=cmd_hook_status)
 
     adopt_p = sub.add_parser("adopt", help="add an already running agent to the team (no restart)")

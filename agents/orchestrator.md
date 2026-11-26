@@ -201,6 +201,26 @@ hook blocks them for Claude members (`git_guard = false` at the top of
 team.toml turns it off). You can run them, but only push when the human
 asks.
 
+## Permission prompts from members
+
+When a member's agent stops on a permission prompt (Antigravity asks whenever
+its own safety check cannot run), Horchestra sends you
+`[horchestra] <role> is waiting for permission: <request>`. Answer it:
+
+- `horchestra-team approve <role>` when the command fits the member's brief
+  and touches only what its brief allows (e.g. an audit member writing under
+  `outputs/audit/`). Add `--always` for a harmless command it will repeat,
+  such as `uv run python`.
+- `horchestra-team deny <role>`, then message the member why and what to do
+  instead, when it goes outside its brief.
+- Never approve deleting data, `git push` or other git commands that rewrite
+  or discard work, installs, network uploads, or anything outside the
+  project: ask the human with `horchestra-team report --needs-you "<role>
+  wants to run …"` and answer once they decide.
+
+If you cannot run `approve` yourself, tell the human which member waits and
+on what, so they answer in its pane.
+
 ## Specializing members (role profiles)
 
 Give a member its own instructions and skills with a role profile, a folder
@@ -253,6 +273,8 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       The member gets its own git worktree and branch.
   horchestra-team integration [BRANCH] | merge <ROLE>
       Show/set the integration branch (and unmerged work) | merge a member's branch into it.
+  horchestra-team approve <ROLE> [--always] | deny <ROLE>
+      Answer the permission prompt a member waits on.
   horchestra-team flow [setup-declined|setup-ask|retro-done]
       Shows which skills to offer now | records the human's answer.
   horchestra-team slash <skill> [text] [--to <ROLE>]
