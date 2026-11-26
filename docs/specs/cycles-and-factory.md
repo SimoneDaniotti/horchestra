@@ -2,6 +2,18 @@
 
 Status: draft for approval · 25 Nov 2026
 
+**Change, 26 Nov 2026: the retro leaves the cycle.** A cycle is about an
+hour, a subtask about ten minutes, so a retro per cycle cost more than it
+found. A cycle is now align → plan → implement → verify → closed. One retro
+(`horchestra-team retro start | sessions | close`, state in
+`.orchestra/retros/<NNN>.json`, document `docs/retros/<NNN>-<date>/retro.md`
+with `evidence.md`) covers every cycle closed since the last retro, and is
+due every `retro_every_hours` (default 4). Its three layers, gate (Project
+section plus evidence, factory proposals answered) and transcript holding
+are as below, moved from the cycle to the retro. The project's words stay
+in the project's GLOSSARY.md, which every member is told to read. Where
+the text below says "the retro phase", read "the next retro".
+
 ## Why
 
 A team today follows the align → plan → implement → verify flow only when the

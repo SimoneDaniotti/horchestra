@@ -55,7 +55,7 @@ class BoardTest(unittest.TestCase):
             cycles.add_subtask(st, "audit", "replicate", "match", needs=[1])
             cycles.answer(st, 1, "econ", True)
         b = self.board()
-        self.assertEqual(board.strip(b, 80), "◉ plan ─ ○ impl ─ ○ verify ─ ○ retro")
+        self.assertEqual(board.strip(b, 80), "◉ plan ─ ○ impl ─ ○ verify")
         gate, human = b.gate()
         self.assertFalse(human)
         self.assertIn("subtask 2 is proposed", gate)
@@ -84,23 +84,36 @@ class BoardTest(unittest.TestCase):
         with cycles.editing(self.root, 1) as st:
             cycles.add_subtask(st, "econ", "qvals.py", "tests pass")
         phases = board.cycle_phases(self.board())
-        self.assertEqual([p["status"] for p in phases], ["now", "next", "next", "next"])
+        self.assertEqual([p["status"] for p in phases], ["now", "next", "next"])
         self.assertIn("orch grill", phases[0]["chips"])
         self.assertIn("econ 1?", phases[0]["chips"])
         narrow, boxes = views.render_cycle(phases, 32, "phase:verify")
         self.assertIn("◉ PLAN", narrow.text())
         self.assertIn("▼", narrow.text())
-        self.assertEqual([k for k, _ in narrow.edges], ["phase:implement", "phase:verify", "phase:retro"])
+        self.assertEqual([k for k, _ in narrow.edges], ["phase:implement", "phase:verify"])
         self.assertLess(boxes["phase:plan"][0], boxes["phase:verify"][0])  # stacked
         wide, boxes = views.render_cycle(phases, 120)
         self.assertIn("───▶", wide.text())
-        self.assertEqual(boxes["phase:plan"][0], boxes["phase:retro"][0])  # one row
+        self.assertEqual(boxes["phase:plan"][0], boxes["phase:verify"][0])  # one row
         fill(self.root, cycles.load(self.root, 1), goal="Add BH q-values per family.", decisions="D1 stdlib only")
         fields = dict(board.phase_fields(self.board(), "plan"))
         self.assertIn("approve the plan", fields["you"])
         self.assertEqual((fields["goal"], fields["decide"]), ("Add BH q-values per family.", "D1 stdlib only"))
         self.assertEqual(board.plan_rel(self.board()), os.path.join("docs", "cycles", "001-q-values", "plan.md"))
         self.assertIn("econ · proposed · qvals.py", fields["#1"])
+
+    def test_the_retro_line_counts_waiting_cycles_and_the_time_left(self):
+        import time
+        import retros
+        self.assertEqual(board.retro_text(self.root), "")
+        cycles.start(self.root, "q")
+        with cycles.editing(self.root, 1) as st:
+            cycles.set_phase(st, "closed")
+        self.assertEqual(board.retro_text(self.root, now=time.time() + 3600),
+                         "retro: 1 closed cycle waiting · due in 3.0h")
+        self.assertIn("due now", board.retro_text(self.root, now=time.time() + 5 * 3600))
+        retros.start(self.root)
+        self.assertEqual(board.retro_text(self.root), "retro 001 open over 1 cycle")
 
     def test_map_draws_the_sections_and_details_follow_focus(self):
         tasks.add(self.root, "econ", "rows")

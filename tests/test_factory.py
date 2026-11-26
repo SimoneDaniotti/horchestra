@@ -10,6 +10,7 @@ from tests import helpers  # noqa: F401
 from tests.test_cycles import fill
 from tests.test_journeys import JourneyCase
 import cycles
+import retros
 import factory
 import tasks
 import writes_guard
@@ -167,17 +168,18 @@ class FactoryJourneyTest(JourneyCase):
         self.ok("assign", "econ", "--subtask", "1", "add row ids")
         task = tasks.load(self.project)["tasks"][-1]["id"]
         self.ok("done", str(task), "fixed", "--evidence", "ok", pane=self.pane_of("econ")["pane_id"])
-        self.ok("cycle", "verify", "1", "ok")
+        out = self.ok("cycle", "verify", "1", "ok")  # light: the last verify closes the cycle
+        self.assertIn("track record updated in the factory for: econ", out)
         # The retro proposes a factory change: an uncommitted edit.
+        self.ok("retro", "start")
         with open(os.path.join(self.factory, "roles", "econ", "ROLE.md"), "a") as fh:
             fh.write("\nAlways name the row id in error messages.\n")
-        fill(self.project, cycles.active(self.project), retro="1: row ids; cause: role prompt")
-        self.assertIn("uncommitted proposals", self.refused("cycle", "close"))
+        fill(self.project, retros.active(self.project), project="001 s1: row ids; cause: role prompt")
+        self.assertIn("uncommitted proposals", self.refused("retro", "close"))
         self.assertIn("only the human", self.refused("factory", "accept", "x"))  # from the orchestrator
         self.ok("factory", "accept", "📝 docs: econ names row ids in errors", pane=self.human)
         self.assertFalse(factory.dirty(self.factory))
-        out = self.ok("cycle", "close")
-        self.assertIn("track record updated in the factory for: econ", out)
+        self.ok("retro", "close")
         rows = factory.record_rows(self.factory, "econ")
         self.assertEqual((rows[0]["subtasks"], rows[0]["verified_first_try"], rows[0]["reopens"]), ("1", "0", "1"))
         log = subprocess.run(["git", "-C", self.factory, "log", "--format=%s"], capture_output=True, text=True).stdout

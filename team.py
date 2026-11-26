@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import herdr_client as hc  # noqa: E402
 import activity  # noqa: E402
 import cycles  # noqa: E402
+import retros  # noqa: E402
 import factory  # noqa: E402
 import kit  # noqa: E402
 import outbox  # noqa: E402
@@ -2192,14 +2193,17 @@ def flow_lines(space):
         lines.append("repo setup: not done -> ask the human whether to run /setup-matt-pocock-skills "
                      "(yes: `horchestra-team slash setup-matt-pocock-skills`; "
                      "no: `horchestra-team flow setup-declined`)")
-    last = orch.get("last_retro")
-    done = [t for t in tasks.load(space.root)["tasks"]
-            if t.get("state") == "done" and (not last or t.get("updated", "") > last)]
-    since = f"since the last retro ({last})" if last else "and no retro yet"
-    line = f"retro: {len(done)} task{'s' * (len(done) != 1)} done {since}"
-    if len(done) >= RETRO_AFTER:
-        line += " -> offer /retro (yes: `horchestra-team slash retro`)"
-    lines.append(line)
+    if cycles_on(space.team):
+        lines.append(retro_line(space))
+    else:
+        last = orch.get("last_retro")
+        done = [t for t in tasks.load(space.root)["tasks"]
+                if t.get("state") == "done" and (not last or t.get("updated", "") > last)]
+        since = f"since the last retro ({last})" if last else "and no retro yet"
+        line = f"retro: {len(done)} task{'s' * (len(done) != 1)} done {since}"
+        if len(done) >= RETRO_AFTER:
+            line += " -> offer /retro (yes: `horchestra-team slash retro`)"
+        lines.append(line)
     found = tutors(space)
     lines.append("tutor: " + (", ".join(found) + " (offer /teach there: `horchestra-team slash teach "
                               "--to <ROLE> <topic and why>`)" if found
@@ -2644,19 +2648,21 @@ PHASE_GUIDE = {
                "\"<what you checked>\"` (it re-runs the check command), or `cycle reopen N \"<why>\"` "
                "and assign it again. Offer the human `horchestra-team view subtask N` to see what a "
                "subtask changed. {after_verify}"),
-    "retro": ("Run the retro (/retro typed in for you) over this cycle, in three layers (see \"Retro\" "
-              "in your instructions): (1) project: what went wrong per subtask and its one cause, in the "
-              "Retro section of {plan}, with the quoted passages you relied on in retro/evidence.md next "
-              "to it; (2) factory: always prepare proposals, uncommitted: `factory add ROLE` for roles made "
-              "here that worked, edits to factory roles that caused problems, and rules for orchestrators in "
-              "orchestrator/<topic>.md; then show them with `horchestra-team view factory` for the human to "
-              "accept or reject; (3) lessons: where the human seemed unsure, "
-              "offer up to three topics as a lesson (teach) or a walk (glitch-walk). Read plan.md's Process "
-              "cost line and propose one simplification for every rule you add. `horchestra-team cycle "
-              "sessions` lists every conversation of the cycle. Before the human decides on factory "
-              "proposals, offer `horchestra-team view factory`. Then `horchestra-team cycle close`."),
-    "closed": "The cycle is closed. Start the next one with `horchestra-team cycle start \"<title>\"`.",
+    "closed": ("The cycle is closed; its retro comes later, with the other cycles closed since the last "
+               "retro (`horchestra-team retro` says when one is due). Start the next cycle with "
+               "`horchestra-team cycle start \"<title>\"`."),
 }
+RETRO_GUIDE = ("Run the retro (/retro typed in for you) over cycles {cycles}, in three layers (see \"Retro\" "
+               "in your instructions): (1) project: per cycle, what went wrong per subtask and its one "
+               "cause, in the Project section of {doc}, with the quoted passages you relied on in "
+               "evidence.md next to it; (2) factory: always prepare proposals, uncommitted: `factory add "
+               "ROLE` for roles made here that worked, edits to factory roles that caused problems, and "
+               "rules for orchestrators in orchestrator/<topic>.md; then show them with `horchestra-team "
+               "view factory` for the human to accept or reject, and note the outcome in the Factory "
+               "section; (3) lessons: where the human seemed unsure, offer up to three topics as a lesson "
+               "(teach) or a walk (glitch-walk), and note them in the Lessons section. Each cycle's Process "
+               "cost line is in {doc}; propose one simplification for every rule you add. `horchestra-team "
+               "retro sessions` lists every conversation of these cycles. Then `horchestra-team retro close`.")
 LIGHT_PLAN_GUIDE = ("This is a light cycle: align and plan are one conversation. Run /grill-with-docs "
                     "(typed in for you) briefly, write Goal and Decisions in {plan}, staff from the factory "
                     "when a role fits (`hire ROLE --from-factory`, no interview needed), then record the "
@@ -2697,7 +2703,7 @@ def cycle_lines(space):
         return ["cycle: none open -> for new macro work run `horchestra-team cycle start \"<title>\"`; "
                 "small fixes go through `horchestra-team assign ROLE --adhoc \"...\"`"]
     skill, who = cycles.skill(state)
-    gate = cycles.gate_line(space.root, state, member_roles(space), factory_problems(space, state))
+    gate = cycles.gate_line(space.root, state, member_roles(space))
     return [f"cycle {state['id']:03d} \"{state['title']}\" ({cycles.size(state)}): phase {state['phase']} "
             f"(skill {skill}, {who}); {gate}; plan: {cycle_rel_plan(space, state)}"]
 
@@ -2718,7 +2724,7 @@ def enter_phase(space, me, state):
     """Start the phase's skill in the orchestrator and tell it what to do."""
     phase, plan = state["phase"], cycle_rel_plan(space, state)
     light = cycles.size(state) == "light"
-    after_verify = ("When all are verified, the cycle moves to retro by itself." if light else
+    after_verify = ("When all are verified, the cycle closes by itself." if light else
                     "When all are verified, ask the human to accept the results (" + APPROVE_HOW + ").")
     text = LIGHT_PLAN_GUIDE if light and phase == "plan" else PHASE_GUIDE[phase]
     guide = (f"[horchestra] cycle {state['id']:03d} ({cycles.size(state)}) is now in {phase}. "
@@ -2729,9 +2735,7 @@ def enter_phase(space, me, state):
         return
     texts = {"align": f"cycle {state['id']:03d}: {state['title']}. Write the outcome into {plan}.",
              "plan": f"cycle {state['id']:03d}: subtasks go into {plan} via `horchestra-team cycle subtask add`, "
-                     "not GitHub issues; each needs an owner, a deliverable and an acceptance check.",
-             "retro": f"cycle {state['id']:03d}: read {plan}, its verification log, `horchestra-team tasks --all` "
-                      "and the conversations listed by `horchestra-team cycle sessions`; write the Retro section."}
+                     "not GitHub issues; each needs an owner, a deliverable and an acceptance check."}
     if orch.get("pane_id") != me.get("pane_id"):
         prompt(orch["pane_id"], guide)
     else:
@@ -2777,9 +2781,12 @@ def cycle_transition(space, me, number, route=None):
         if tag:
             state["frozen_at"] = tag
         cycles.set_phase(state, cycles.next_phase(state["phase"]))
-    if state["phase"] != "closed":
-        hold_transcripts(space, state)  # safe from Claude's own cleanup until the retro
+    hold_transcripts(space, state)  # safe from Claude's own cleanup until a retro has read them
     print(f"cycle {number:03d}: now in {state['phase']}" + (f" (plan frozen at {tag})" if tag else ""))
+    if state["phase"] == "closed":
+        recorded = record_track(space, state)
+        if recorded:
+            print(f"track record updated in the factory for: {', '.join(recorded)}")
     enter_phase(space, me, state)
     return state
 
@@ -2803,7 +2810,7 @@ def print_cycle(space, state):
         return
     skill = " · skill " + cycles.skill(state)[0] if state["phase"] in cycles.SKILLS else ""
     print(f"cycle {state['id']:03d} \"{state['title']}\" · {cycles.size(state)} · phase {state['phase']}{skill}")
-    print(f"  {cycles.gate_line(space.root, state, member_roles(space), factory_problems(space, state))}")
+    print(f"  {cycles.gate_line(space.root, state, member_roles(space))}")
     print(f"  plan: {cycle_rel_plan(space, state)}" + (f" · frozen at {state['frozen_at']}"
                                                          if state.get("frozen_at") else ""))
     for s in state["subtasks"]:
@@ -2935,9 +2942,9 @@ def factory_use(space, member, ref):
         print(f"note: could not update the factory index: {exc}")
 
 
-def factory_problems(space, state):
+def factory_problems():
     """Retro gate: factory proposals must be accepted or rejected by the human first."""
-    if state["phase"] != "retro" or not factory.exists():
+    if not factory.exists():
         return []
     if factory.dirty():
         return [f"the factory ({factory.root()}) has uncommitted proposals: the human runs "
@@ -3088,10 +3095,121 @@ def _caller_is_agent():
 
 def auto_advance(space, me, state):
     """Leave implement or verify on its own once the gate is met and needs no human."""
-    if not cycles.auto_next(state) or cycles.missing(space.root, state, member_roles(space), factory_problems(space, state)):
+    if not cycles.auto_next(state) or cycles.missing(space.root, state, member_roles(space)):
         return False
     cycle_transition(space, me, state["id"])
     return True
+
+
+# ---- retros -------------------------------------------------------------
+
+
+def retro_every(team):
+    """Hours between retros (team.toml `retro_every_hours`, default 4)."""
+    value = team.get("retro_every_hours", retros.EVERY_HOURS)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 \
+        else retros.EVERY_HOURS
+
+
+def retro_rel(space, state):
+    return os.path.relpath(retros.doc_path(space.root, state), space.root)
+
+
+def cycle_ids(numbers):
+    return ", ".join(f"{n:03d}" for n in numbers)
+
+
+def retro_line(space):
+    """The flow line for retros: the open one, or how many cycles wait and whether one is due."""
+    try:
+        current = retros.active(space.root)
+        if current:
+            todo = retros.missing(space.root, current, factory_problems())
+            gate = ("needs: " + "; ".join(todo)) if todo else "ready: `horchestra-team retro close`"
+            return (f"retro {current['id']:03d} open over cycles {cycle_ids(current['cycles'])}; {gate}; "
+                    f"doc: {retro_rel(space, current)}")
+        every = retro_every(space.team)
+        waiting, hours, due = retros.due(space.root, every)
+    except (retros.RetroError, cycles.CycleError) as exc:
+        raise TeamError(str(exc)) from exc
+    if not waiting:
+        return "retro: no closed cycle waits for one"
+    line = (f"retro: {len(waiting)} closed cycle{'s' * (len(waiting) != 1)} wait{'s' * (len(waiting) == 1)} "
+            f"({cycle_ids(c['id'] for c in waiting)}); {hours:.1f}h on the clock, one every {every:g}h")
+    if due:
+        return line + " -> offer the retro now (yes: `horchestra-team retro start`)"
+    return line + "; not due yet (start it sooner only when the human asks)"
+
+
+def cmd_retro(args):
+    action = args.action or "show"
+    space, me = resolve_space(args.file, read_only=action == "show")
+    if not cycles_on(space.team):
+        raise TeamError("retros run over cycles, and cycles are off for this team; use `slash retro`")
+    try:
+        _retro(space, me, action, args)
+    except (retros.RetroError, cycles.CycleError) as exc:
+        raise TeamError(str(exc)) from exc
+
+
+def _retro(space, me, action, args):
+    if action == "show":
+        print(retro_line(space))
+        state = retros.active(space.root) or retros.latest(space.root)
+        if state:
+            print(f"  last: retro {state['id']:03d} over cycles {cycle_ids(state['cycles'])} · "
+                  + (f"closed {state['closed']}" if state.get("closed") else "open") + f" · {retro_rel(space, state)}")
+        return
+    if action == "sessions":
+        state = retros.active(space.root) or retros.latest(space.root)
+        if state is None:
+            raise TeamError("no retro yet (`horchestra-team retro start`)")
+        for n in state["cycles"]:
+            c = cycles.load(space.root, n)
+            print(f"cycle {n:03d} \"{c['title']}\"")
+            print_sessions(space, c)
+        return
+    refuse_members(space, me, f"`retro {action}`")
+    if action == "start":
+        state = retros.start(space.root)
+        if worktree.is_repo(space.root):
+            worktree.exclude(space.root)  # lock files stay out of `git status`
+        space.team["orchestrator"]["last_retro"] = tasks.stamp()
+        save(space.team_file, space.team)
+        doc = retro_rel(space, state)
+        print(f"retro {state['id']:03d} started over cycles {cycle_ids(state['cycles'])}: {doc}")
+        guide = "[horchestra] " + RETRO_GUIDE.format(cycles=cycle_ids(state["cycles"]), doc=doc)
+        orch = space.pane(ORCHESTRATOR)
+        if not orch or not orch.get("agent"):
+            print(guide)
+            return
+        if orch.get("pane_id") != me.get("pane_id"):
+            prompt(orch["pane_id"], guide)
+        else:
+            print(guide)
+        prompt(orch["pane_id"], f"/retro cycles {cycle_ids(state['cycles'])}: read each plan.md and "
+                                "verification log, `horchestra-team tasks --all` and the conversations listed by "
+                                f"`horchestra-team retro sessions`; write {doc}.")
+    elif action == "close":
+        state = retros.active(space.root)
+        if state is None:
+            raise TeamError("no open retro")
+        todo = retros.missing(space.root, state, factory_problems())
+        if todo:
+            raise TeamError(f"retro {state['id']:03d} cannot close yet: " + "; ".join(todo))
+        state = retros.close(space.root, state)
+        print(f"retro {state['id']:03d} closed: cycles {cycle_ids(state['cycles'])} covered")
+        released = 0
+        for n in state["cycles"]:
+            c = cycles.load(space.root, n)
+            if args.keep_transcripts:
+                hold_transcripts(space, c)  # the final versions
+            elif release_transcripts(space, c):
+                released += 1
+        if args.keep_transcripts:
+            print("kept the transcript copies in " + os.path.dirname(held_dir(space, cycles.load(space.root, state["cycles"][0]))))
+        elif released:
+            print("released the transcript copies held for the retro")
 
 
 def member_dir(space, role):
@@ -3100,6 +3218,19 @@ def member_dir(space, role):
     if member.get("worktree"):
         return worktree.path_for(space.root, role)
     return os.path.join(space.root, member.get("cwd") or "")
+
+
+def print_sessions(space, state):
+    rows = state.get("sessions") or []
+    if not rows:
+        print(f"cycle {state['id']:03d}: no conversations recorded yet")
+    for r in rows:
+        held = os.path.join(held_dir(space, state), f"{r['role']}-{r['session']}")
+        files = transcript_files(r["kind"], r["session"])
+        where = held if os.path.isdir(held) else (files[0] if files else "not found on disk")
+        ended = f", ended {r['ended']}" if r.get("ended") else ""
+        print(f"{r['role']:<14}{r['kind']:<8}{r['session']}  ({r['first_seen']} to {r['last_seen']}{ended})")
+        print(f"{'':<22}{where}")
 
 
 def cmd_cycle(args):
@@ -3149,40 +3280,22 @@ def _cycle(args):
         state = active_cycle(space)
         if state is None:
             raise TeamError("no open cycle")
-        if action == "close" and state["phase"] != "retro":
-            raise TeamError(f"a cycle closes after its retro (it is in {state['phase']})")
-        todo = cycles.missing(space.root, state, member_roles(space), factory_problems(space, state))
+        if action == "close" and state["phase"] != "verify":
+            raise TeamError(f"a cycle closes after verify (it is in {state['phase']})")
+        todo = cycles.missing(space.root, state, member_roles(space))
         if todo:
             raise TeamError(f"cycle {state['id']:03d} cannot leave {state['phase']} yet: " + "; ".join(todo))
         if cycles.human_gate(state):
             raise TeamError(f"leaving {state['phase']} needs the human to approve "
                             f"{cycles.human_gate(state)}: {APPROVE_HOW}")
-        state = cycle_transition(space, me, state["id"])
-        if state["phase"] == "closed":
-            recorded = record_track(space, state)
-            if recorded:
-                print(f"track record updated in the factory for: {', '.join(recorded)}")
-            if getattr(args, "keep_transcripts", False):
-                hold_transcripts(space, state)  # the final versions
-                print(f"kept the transcript copies in {held_dir(space, state)}")
-            elif release_transcripts(space, state):
-                print("released the transcript copies held for the retro")
+        cycle_transition(space, me, state["id"])
     elif action == "sessions":
         state = active_cycle(space) or cycles.latest(space.root)
         if state is None:
             raise TeamError("no cycle yet")
         if state["phase"] != "closed":
             state = record_cycle_sessions(space) or state
-        rows = state.get("sessions") or []
-        if not rows:
-            print(f"cycle {state['id']:03d}: no conversations recorded yet")
-        for r in rows:
-            held = os.path.join(held_dir(space, state), f"{r['role']}-{r['session']}")
-            files = transcript_files(r["kind"], r["session"])
-            where = held if os.path.isdir(held) else (files[0] if files else "not found on disk")
-            ended = f", ended {r['ended']}" if r.get("ended") else ""
-            print(f"{r['role']:<14}{r['kind']:<8}{r['session']}  ({r['first_seen']} to {r['last_seen']}{ended})")
-            print(f"{'':<22}{where}")
+        print_sessions(space, state)
     elif action == "approve":
         via_key = getattr(args, "via_key", False)
         if via_key and not os.environ.get("HERDR_PLUGIN_ID"):
@@ -3209,7 +3322,7 @@ def _cycle(args):
             raise TeamError(f"nothing to approve: the {state['phase']} phase of this "
                             f"{cycles.size(state)} cycle has no human gate")
         gate = cycles.human_gate(state)
-        todo = cycles.missing(space.root, state, member_roles(space), factory_problems(space, state))
+        todo = cycles.missing(space.root, state, member_roles(space))
         if todo:
             raise TeamError(f"not ready to approve {gate}: " + "; ".join(todo))
 
@@ -3802,7 +3915,15 @@ def main(argv=None):
     fup.add_argument("role")
     factory_p.set_defaults(func=cmd_factory, from_team=None, no_fetch=False, role=None, as_name=None, message=None,
                            paths=None)
-    cycle_p = sub.add_parser("cycle", help="one macro task through align, plan, implement, verify, retro")
+    retro_p = sub.add_parser("retro", help="look back over the cycles closed since the last retro")
+    retro_sub = retro_p.add_subparsers(dest="action")
+    retro_sub.add_parser("show", help="whether a retro is open or due, and which cycles wait")
+    retro_sub.add_parser("start", help="open a retro over every closed cycle waiting for one")
+    retro_sub.add_parser("sessions", help="every conversation of the retro's cycles and where it is")
+    rclose = retro_sub.add_parser("close", help="close the retro (releases the transcript copies)")
+    rclose.add_argument("--keep-transcripts", action="store_true", help="keep the copies, e.g. for a paper")
+    retro_p.set_defaults(func=cmd_retro, keep_transcripts=False)
+    cycle_p = sub.add_parser("cycle", help="one macro task through align, plan, implement, verify")
     cycle_sub = cycle_p.add_subparsers(dest="action")
     cycle_sub.add_parser("show", help="phase, gate and subtasks of the open (or last) cycle")
     start_p = cycle_sub.add_parser("start", help="open a cycle (orchestrator or human)")
@@ -3812,8 +3933,7 @@ def main(argv=None):
     cycle_sub.add_parser("advance", help="leave the phase when its gate is met")
     approve_p = cycle_sub.add_parser("approve", help="the human approves the current gate or a pending amendment")
     approve_p.add_argument("--via-key", action="store_true", help=argparse.SUPPRESS)
-    close_p = cycle_sub.add_parser("close", help="close the cycle after its retro (releases the transcript copies)")
-    close_p.add_argument("--keep-transcripts", action="store_true", help="keep the copies, e.g. for a paper")
+    cycle_sub.add_parser("close", help="close a cycle in verify whose gate is met (same as advance there)")
     cycle_sub.add_parser("sessions", help="every conversation of the cycle and where its transcript is")
     cycle_sub.add_parser("propose", help="send each owner its proposed subtasks to agree or counter")
     subtask_p = cycle_sub.add_parser("subtask", help="add, edit or remove a subtask (plan phase)")

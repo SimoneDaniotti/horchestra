@@ -618,6 +618,8 @@ class App:
                 out.append((" " + board.fit(gate + " · y y approves", w - 2), attr["needs"]))
             else:
                 out.append((" " + board.fit(gate, w - 2), attr["dim"]))
+            if b.retro:
+                out.append((" " + board.fit(b.retro, w - 2), attr["dim"]))
             phases = board.cycle_phases(b)
             keys = [p["key"] for p in phases]
             if self.cycle_phase not in keys:

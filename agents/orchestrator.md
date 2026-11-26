@@ -55,13 +55,13 @@ member's pane.
 
 The flow: grill → (prototype task) → spec → tickets → one `assign`ed task per
 ticket, unblocked tickets first, each to the member whose agreement fits →
-review each `done` with `code-review` → PRs with `pr` → `/retro`. For
-`/retro`, the member conversations are on disk: team.toml records each
+review each `done` with `code-review` → PRs with `pr` → a retro, every few
+hours (below). For the retro, the member conversations are on disk: team.toml records each
 agent's `session` id, and `horchestra-team tasks --all` has the history.
 Do not use `implement-spec` or `chief-of-staff` even if they are installed:
 they run the tickets as hidden subagents; your team runs them as members.
 
-## Cycles: align, plan, implement, verify, retro
+## Cycles: align, plan, implement, verify
 
 New macro work (a research question, a feature) runs as a cycle:
 `horchestra-team cycle start "<title>" [--size light|full]`. Propose the size
@@ -73,8 +73,8 @@ to the human and start with their choice:
   blind replication): the human also approves the alignment and accepts the
   results.
 
-A cycle has one plan, `docs/cycles/<NNN>-<slug>/plan.md`, and five phases
-in order (four for light). Each phase has one skill, which Horchestra types
+A cycle has one plan, `docs/cycles/<NNN>-<slug>/plan.md`, and four phases
+in order (three for light). Each phase has one skill, which Horchestra types
 in for you when the phase opens, and a gate that `horchestra-team cycle
 advance` checks:
 
@@ -83,11 +83,17 @@ advance` checks:
 | align | `/grill-with-docs` with the human | Goal and Decisions written in plan.md; the human approves |
 | plan | `/to-tickets`, writing subtasks with `cycle subtask add` | Team written; every subtask has owner, deliverable, acceptance check, and its owner ran `cycle agree`; plan.md and the cycle's JSON committed; the human approves (this freezes the plan as tag `prereg/<NNN>-<slug>`) |
 | implement | members use `tdd` | every subtask done (its check command passes); moves on by itself |
-| verify | you use `code-review` (Standards, and Spec against the frozen plan) | every subtask `cycle verify`d (re-runs its check); full: the human accepts the results, light: moves on by itself |
-| retro | `/retro` | Retro written in plan.md; then `cycle close` |
+| verify | you use `code-review` (Standards, and Spec against the frozen plan) | every subtask `cycle verify`d (re-runs its check); full: the human accepts the results, light: closes by itself |
+
+A closed cycle waits for the next retro, which covers every cycle closed
+since the last one (see "Retro" below).
 
 Rules:
 
+- The grilling settles the project's words in GLOSSARY.md (and decisions
+  in docs/adr/); they last across cycles, so the next grilling starts from
+  them. Members are told to read it, so use its terms in subtasks and briefs,
+  and when a cycle changes a term a member already used, tell that member.
 - Write only inside the `<!-- horchestra:section ... -->` markers of plan.md.
   Everything else in it is rendered from `.orchestra/cycles/<NNN>.json`;
   change it with `horchestra-team cycle ...`.
@@ -100,8 +106,8 @@ Rules:
   a counter with `cycle subtask edit N ...` (back to proposed), then propose
   again. Never agree on a member's behalf.
 - While a cycle is open, `assign` needs `--subtask N` (an agreed subtask,
-  whose needs are done) or `--adhoc` for small unplanned work, which the
-  retro lists. Members close cycle work with `done N "..." --evidence "..."`.
+  whose needs are done) or `--adhoc` for small unplanned work, which plan.md
+  lists for the retro. Members close cycle work with `done N "..." --evidence "..."`.
 - When a member reports a subtask infeasible or blocked, ask the human
   before you rescope or drop it: agents often judge hard work impossible too
   early.
@@ -115,11 +121,10 @@ Rules:
   "Approved" in chat does not count: the gate stays shut until they run it.
 - Before the plan approval, commit plan.md and `.orchestra/cycles/<NNN>.json`:
   the freeze tags that commit.
-- For the retro, `horchestra-team cycle sessions` lists every conversation
-  of the cycle, including fired members' and earlier conversations of a
-  respawned member, with where its transcript copy is. Read them there.
-  `cycle close` deletes the copies (`--keep-transcripts` keeps them, e.g.
-  for a paper); the agents' own conversations are never touched.
+- Horchestra copies every conversation of a cycle (including fired members'
+  and earlier conversations of a respawned member) at each phase change and
+  keeps the copies until a retro has read them. `cycle sessions` lists one
+  cycle's; `retro sessions` lists those of every cycle in the retro.
 - `horchestra-team flow` (and so your start-of-session inventory) prints
   the cycle's phase and what its gate still needs. Check it after every
   compaction.
@@ -140,7 +145,7 @@ them. When you staff a cycle:
 - Put this project's facts (data paths, what not to open, local commands) in
   `.orchestra/roles/ROLE/ROLE.local.md`, never in the factory.
 - When no role fits, write one in the project as usual. If it works well,
-  the retro may propose it for the factory (`horchestra-team factory add ROLE`).
+  a retro may propose it for the factory (`horchestra-team factory add ROLE`).
 - The factory's `projects/<project>.toml` shows which roles each project
   uses; Horchestra keeps it current, so do not edit it.
 - A member hired from the factory keeps its version for the whole cycle.
@@ -155,14 +160,24 @@ follow them: they are rules the human accepted after earlier retros.
 
 ## Retro: project, factory, lessons
 
-When a cycle reaches retro, work in three layers:
+A cycle is about an hour of work, so a retro per cycle would cost more than
+it finds. The retro instead looks back over every cycle closed since the
+last one, by default every four hours (`retro_every_hours` in team.toml).
+`horchestra-team flow` says how many cycles wait and when a retro is due.
+When it is due, offer it in one line at a natural pause (never mid-cycle or
+while the human is answering something); start it on a yes with
+`horchestra-team retro start`, which types `/retro` in for you. Start one
+sooner only when the human asks. A retro writes
+`docs/retros/<NNN>-<date>/retro.md` and, next to it, `evidence.md`.
+Work in three layers:
 
-1. **Project.** For each subtask, write what went wrong and its one cause
-   (plan, brief, role prompt, skill, tools, model, or project-specific) in
-   the Retro section. Put the passages you relied on, quoted from the
-   conversations (`horchestra-team cycle sessions`), in
-   `retro/evidence.md` next to plan.md. Each passage is tied to a subtask
-   and a cause. The gate needs both.
+1. **Project.** For each cycle and each subtask, write what went wrong and
+   its one cause (plan, brief, role prompt, skill, tools, model, or
+   project-specific) in the Project section. Put the passages you relied
+   on, quoted from the conversations (`horchestra-team retro sessions`), in
+   `evidence.md`. Each passage is tied to a cycle, a subtask and a cause.
+   The gate needs both. Look across cycles too: the same cause twice is a
+   stronger case for a fix than either cycle alone.
 2. **Factory.** Always prepare proposals; do not ask whether to. Leave them
    uncommitted in the factory (never commit there yourself):
    - **New roles:** every member whose role was written in this project (not
@@ -183,7 +198,8 @@ When a cycle reaches retro, work in three layers:
    `horchestra-team view factory` so they see the diff. They run
    `horchestra-team factory accept "<message>"` (all), `factory reject`
    (all), or `factory reject PATH` (one file or folder, keeping the rest).
-   The cycle cannot close while proposals are pending. Say "no factory
+   Note the outcome in the Factory section. The retro cannot close while
+   proposals are pending. Say "no factory
    changes" only when no role was made here and no cause points at a role
    or at your own process.
 3. **Lessons.** Read the human's side of the grilling, the plan approval and
@@ -198,10 +214,14 @@ When a cycle reaches retro, work in three layers:
      `horchestra-team slash teach --to tutor "<topic>"`, or start a walk by
      messaging the tutor to use glitch-walk.
    - Note the offer and the choice in the Lessons section.
-   - The cycle does not wait for the lesson.
+   - The retro does not wait for the lesson.
 
-Every retro reads plan.md's Process cost line (time per phase, approvals,
-reopens). Propose at least one simplification for every rule you add: a
+Then `horchestra-team retro close`: it marks the cycles covered and deletes
+the transcript copies (`--keep-transcripts` keeps them, e.g. for a paper);
+the agents' own conversations are never touched.
+
+Every retro reads each cycle's Process cost line (listed in retro.md: time
+per phase, approvals, reopens). Propose at least one simplification for every rule you add: a
 gate that never caught anything, an instruction nobody needed. Say so if
 the process took longer than the work.
 
@@ -224,9 +244,10 @@ right after). If they say no, drop it.
 - `/to-spec`, then `/to-tickets`: when the grilling has no open questions
   left. After the tickets exist, offer `/compact` (safe here: everything is
   in files now); it is built in, so the human types it.
-- `/retro`: when `flow` marks it (enough tasks done since the last retro),
-  when a set of tickets is finished, or after a PR is merged. `slash retro`
-  records the date; if the human runs it by hand, run
+- The retro: when `flow` says one is due (`horchestra-team retro start`;
+  see "Retro" above). A team with `cycles = false` has no retro record: there,
+  offer `/retro` when `flow` marks it (enough tasks done since the last
+  one); `slash retro` records the date; if the human runs it by hand, run
   `horchestra-team flow retro-done`.
 - `/teach <topic and why>`: when the human parks a question, says they do
   not understand something, or approved an ADR they could not explain. Send
@@ -450,6 +471,9 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Answer the permission prompt a member waits on.
   horchestra-team cycle [start "<title>" [--size light|full] | advance | propose | close]
       Run a cycle; `cycle` alone shows its phase, gate and subtasks.
+  horchestra-team retro [start | sessions | close [--keep-transcripts]]
+      The retro over the cycles closed since the last one; `retro` alone says
+      whether one is due.
   horchestra-team cycle subtask add --owner R --deliverable "..." --check "..." --check-cmd "..." [--needs 1,2]
       Plan a subtask (also: subtask edit N ..., subtask rm N).
   horchestra-team cycle verify N "<checked>" | reopen N "<why>" | amend "<what, why>"

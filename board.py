@@ -9,16 +9,17 @@ import os
 import time
 
 import cycles
+import retros
 import tasks
 
 TEAM_FILE = "team.toml"
-PHASE_SHORT = {"align": "align", "plan": "plan", "implement": "impl", "verify": "verify", "retro": "retro"}
+PHASE_SHORT = {"align": "align", "plan": "plan", "implement": "impl", "verify": "verify"}
 # Where a subtask sits in the phase grid, and its glyph.
 SUBTASK_CELL = {"proposed": ("plan", "?"), "countered": ("plan", "!"), "agreed": ("plan", "✓"),
                 "assigned": ("implement", "●"), "reopened": ("implement", "↺"),
                 "done": ("verify", "◌"), "verified": ("verify", "✓")}
 # What the orchestrator itself does in each phase (members' skills are in their cells).
-ORCH_CELL = {"align": "grill", "plan": "tickets", "implement": "assigns", "verify": "review", "retro": "retro"}
+ORCH_CELL = {"align": "grill", "plan": "tickets", "implement": "assigns", "verify": "review"}
 TASK_GLYPH = {"open": "●", "blocked": "!", "done": "✓", "cancelled": "×"}
 RECENT_TASKS = 3  # closed tasks shown after the open ones
 
@@ -41,6 +42,7 @@ class Board:
         self.root = None
         self.cycle = None
         self.tasks = []
+        self.retro = ""
         self.error = ""
 
     def refresh(self, panes):
@@ -50,8 +52,9 @@ class Board:
         try:
             self.cycle = cycles.active(self.root) or cycles.latest(self.root)
             self.tasks = tasks.load(self.root)["tasks"]
+            self.retro = retro_text(self.root)
             self.error = ""
-        except (cycles.CycleError, tasks.TaskError, OSError, ValueError) as exc:
+        except (cycles.CycleError, retros.RetroError, tasks.TaskError, OSError, ValueError) as exc:
             self.error = str(exc)[:100]
 
     @property
@@ -93,6 +96,27 @@ class Board:
 
     def subtask_items(self):
         return list(self.cycle["subtasks"]) if self.cycle else []
+
+
+def retro_text(root, now=None):
+    """The map's retro line: the open retro, or the cycles waiting and when one is due."""
+    current = retros.active(root)
+    if current:
+        n = len(current["cycles"])
+        return f"retro {current['id']:03d} open over {n} cycle{'s' * (n != 1)}"
+    every = retros.EVERY_HOURS
+    try:
+        import tomllib
+        with open(os.path.join(root, TEAM_FILE), "rb") as fh:
+            every = tomllib.load(fh).get("retro_every_hours", every)
+    except (OSError, ValueError, ImportError):
+        pass
+    waiting, hours, due = retros.due(root, every, now)
+    if not waiting:
+        return ""
+    n = len(waiting)
+    left = "due now" if due else f"due in {max(0.0, every - hours):.1f}h"
+    return f"retro: {n} closed cycle{'s' * (n != 1)} waiting · {left}"
 
 
 def age(stamp, now=None):
@@ -159,7 +183,7 @@ def phase_cells(board):
     state = board.cycle
     order = board.phases()
     cells = {p: [] for p in order}
-    started = state["phase"] in ("implement", "verify", "retro", "closed")
+    started = state["phase"] in ("implement", "verify", "closed")
     for s in state["subtasks"]:
         phase, glyph = SUBTASK_CELL.get(s["status"], ("plan", "?"))
         if started and s["status"] == "agreed":
@@ -240,7 +264,7 @@ def grid(board, width):
     col = max(5, min(8, (width - 11) // max(1, len(order))))
     rows = [" " * 11 + "".join(fit(PHASE_SHORT[p], col - 1).ljust(col) for p in order)]
     owners = ["orchestrator"] + list(dict.fromkeys(s["owner"] for s in state["subtasks"]))
-    started = state["phase"] in ("implement", "verify", "retro", "closed")
+    started = state["phase"] in ("implement", "verify", "closed")
     for owner in owners:
         cells = {p: "" for p in order}
         if owner == "orchestrator":

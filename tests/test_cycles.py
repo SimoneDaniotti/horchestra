@@ -1,17 +1,21 @@
 import os
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 from tests import helpers  # noqa: F401
 from tests.test_journeys import JourneyCase
 import cycles
+import retros
 import tasks
 
 
 def fill(root, state, evidence_free=False, **bodies):
-    """Write free text into plan.md sections, as an agent would."""
-    path = cycles.plan_path(root, state)
+    """Write free text into plan.md (or retro.md) sections, as an agent would."""
+    is_retro = "cycles" in state
+    path = retros.doc_path(root, state) if is_retro else cycles.plan_path(root, state)
     with open(path) as fh:
         text = fh.read()
     for key, body in bodies.items():
@@ -20,8 +24,8 @@ def fill(root, state, evidence_free=False, **bodies):
         text = text[:start] + "\n" + body + "\n" + text[end:]
     with open(path, "w") as fh:
         fh.write(text)
-    if "retro" in bodies and not evidence_free:
-        evidence = cycles.evidence_path(root, state)
+    if is_retro and not evidence_free:
+        evidence = retros.evidence_path(root, state)
         os.makedirs(os.path.dirname(evidence), exist_ok=True)
         with open(evidence, "w") as fh:
             fh.write("- subtask 1, cause plan: \"quoted line\"\n")
@@ -177,23 +181,17 @@ class CycleJourneyTest(JourneyCase):
         self.assertIn("not verified", self.refused("cycle", "approve", pane=self.human))
         self.ok("cycle", "verify", "1", "Spec ok vs acceptance check; Standards ok")
         self.ok("cycle", "approve", pane=self.human)
-        self.assertEqual(self.cyc()["phase"], "retro")
-        self.assertTrue(self.orch_prompts("/retro cycle 001"))
-
-        # Retro, then close; plan.md holds the whole record.
-        self.assertIn("Retro section of plan.md is empty", self.refused("cycle", "close"))
-        fill(self.project, self.cyc(), evidence_free=True, retro="1: bins off by one; cause: plan")
-        self.assertIn("retro/evidence.md is missing", self.refused("cycle", "close"))
-        fill(self.project, self.cyc(), retro="1: bins off by one; cause: plan (check lacked the codebook)")
-        self.ok("cycle", "close")
-        self.assertEqual(self.cyc()["phase"], "closed")
+        self.assertEqual(self.cyc()["phase"], "closed")  # the results approval closes it
         with open(cycles.plan_path(self.project, self.cyc())) as fh:
             plan = fh.read()
         for expected in ("## Process cost", "cycle 001 (full):", "3 approvals", "1 reopen",
                          "| 1 | econ | 12 verdict rows |", "REOPENED: codebook bins off by one",
-                         "fix a typo", "alignment approved", "results approved", "D1 size = seats"):
+                         "fix a typo", "alignment approved", "results approved", "D1 size = seats",
+                         "Waits for the next retro"):
             self.assertIn(expected, plan)
-        self.assertIn("cycle: none open", self.ok("flow"))
+        flow = self.ok("flow")
+        self.assertIn("cycle: none open", flow)
+        self.assertIn("retro: 1 closed cycle waits (001)", flow)
         self.ok("assign", "econ", "no cycle, plain task")
 
     def test_a_hire_brief_during_a_cycle_is_listed_as_adhoc(self):
@@ -237,8 +235,8 @@ class CycleJourneyTest(JourneyCase):
         with open(os.path.join(self.project, "ok.txt"), "w") as fh:
             fh.write("ok")
         self.ok("cycle", "verify", "1", "Spec ok")
-        self.assertEqual(self.cyc()["phase"], "retro")  # no results approval in a light cycle
-        self.assertTrue(self.orch_prompts("/retro cycle 001"))
+        self.assertEqual(self.cyc()["phase"], "closed")  # no results approval in a light cycle
+        self.assertFalse(self.orch_prompts("/retro"))  # the retro comes later, over several cycles
         self.assertEqual([a["phase"] for a in self.cyc()["approvals"]], ["plan"])
         with open(cycles.plan_path(self.project, self.cyc())) as fh:
             self.assertIn("Size: light", fh.read())
@@ -254,6 +252,7 @@ class CycleJourneyTest(JourneyCase):
         agy = team.commit_rule(space.team, "agy")
         self.assertIn(os.path.join(self.claude, "commands", "commit_custom.md"), agy)
         self.assertIn("commit_custom` skill", team.team_context(space, "econ"))
+        self.assertIn("GLOSSARY.md", team.team_context(space, "econ"))
         self.assertIn("commits: everyone, you included, commits only through the `commit_custom` skill",
                       self.ok("flow"))
         space.team["commit_skill"] = ""
@@ -304,23 +303,59 @@ class CycleJourneyTest(JourneyCase):
         task = tasks.load(self.project)["tasks"][-1]["id"]
         self.ok("done", str(task), "rows", "--evidence", "pytest ok", pane=self.econ)
         self.ok("cycle", "verify", "1", "ok")
-        fill(self.project, self.cyc(), retro="fine")
-        self.assertTrue(os.path.isdir(held))
-        self.assertIn("released the transcript copies", self.ok("cycle", "close"))
+        self.assertEqual(self.cyc()["phase"], "closed")
+        self.assertTrue(os.path.isdir(held))  # kept after the cycle closes, until a retro reads them
+        self.ok("retro", "start")
+        retro = retros.active(self.project)
+        self.assertIn(copy, self.ok("retro", "sessions"))
+        fill(self.project, retro, project="001: fine")
+        self.assertIn("released the transcript copies", self.ok("retro", "close"))
         self.assertFalse(os.path.isdir(held))
         self.assertTrue(os.path.isfile(transcript))  # originals are never touched
 
-    def test_close_can_keep_the_transcripts(self):
+    def close_a_cycle(self, title):
+        self.ok("cycle", "start", title, pane=self.human)
+        with cycles.editing(self.project, cycles.active(self.project)["id"]) as st:
+            cycles.set_phase(st, "closed")
+        return cycles.latest(self.project)
+
+    def test_the_retro_covers_every_cycle_closed_since_the_last_one(self):
         import team
         self.write(os.path.join(self.claude, "projects", "-proj", self.member("econ")["session"] + ".jsonl"), "{}\n")
+        first, second = self.close_a_cycle("q"), self.close_a_cycle("r")
+        self.assertIn("retro: 2 closed cycles wait (001, 002)", self.ok("flow"))
+        self.assertIn("not due yet", self.ok("retro"))
+        with mock.patch("time.time", return_value=time.time() + 5 * 3600):
+            self.assertIn("-> offer the retro now", self.ok("retro"))
+        self.assertIn("not a member", self.refused("retro", "start", pane=self.econ))
+        self.ok("retro", "start")
+        self.assertTrue(self.orch_prompts("/retro cycles 001, 002"))
+        retro = retros.active(self.project)
+        with open(retros.doc_path(self.project, retro)) as fh:
+            doc = fh.read()
+        self.assertIn("[q](../../cycles/001-q/plan.md): cycle 001 (light)", doc)
+        self.assertIn("Project section of retro.md is empty", self.refused("retro", "close"))
+        fill(self.project, retro, evidence_free=True, project="001: fine")
+        self.assertIn("evidence.md is missing", self.refused("retro", "close"))
+        fill(self.project, retro, project="001: fine; 002: fine")
+        self.assertIn("kept the transcript copies", self.ok("retro", "close", "--keep-transcripts"))
+        self.assertTrue(os.path.isdir(team.held_dir(team.resolve_space()[0], first)))
+        self.assertEqual((cycles.load(self.project, 1)["retro"], cycles.load(self.project, 2)["retro"]), (1, 1))
+        with open(cycles.plan_path(self.project, second)) as fh:
+            self.assertIn("Covered by retro 001", fh.read())
+        self.assertIn("retro: no closed cycle waits", self.ok("flow"))
+        self.close_a_cycle("s")
+        self.assertIn("retro: 1 closed cycle waits (003)", self.ok("flow"))  # the clock restarts
+
+    def test_a_cycle_left_in_the_old_retro_phase_waits_for_a_retro(self):
         self.ok("cycle", "start", "q", pane=self.human)
-        state = cycles.load(self.project, 1)
-        with cycles.editing(self.project, 1) as st:
-            cycles.set_phase(st, "retro")
-        fill(self.project, state, retro="fine")
-        out = self.ok("cycle", "close", "--keep-transcripts")
-        self.assertIn("kept the transcript copies", out)
-        self.assertTrue(os.path.isdir(team.held_dir(team.resolve_space()[0], state)))
+        path = os.path.join(self.project, cycles.FOLDER, "001.json")
+        with open(path) as fh:
+            text = fh.read().replace('"phase": "plan"', '"phase": "retro"')
+        with open(path, "w") as fh:
+            fh.write(text)
+        self.assertIsNone(cycles.active(self.project))
+        self.assertEqual([c["id"] for c in retros.pending(self.project)], [1])
 
     def test_members_cannot_steer_the_cycle(self):
         self.assertIn("not a member", self.refused("cycle", "start", "x", pane=self.econ))

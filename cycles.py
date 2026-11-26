@@ -1,9 +1,11 @@
-"""Cycles: one macro task through align, plan, implement, verify and retro.
+"""Cycles: one macro task through align, plan, implement and verify.
 
 State lives in `.orchestra/cycles/<NNN>.json` and is changed under a lock,
 like tasks.json. `docs/cycles/<NNN>-<slug>/plan.md` is rendered from it on
-every change; only its free-text sections (Goal, Decisions, Team, Retro) are
-written by agents, between markers that the renderer keeps.
+every change; only its free-text sections (Goal, Decisions, Team) are
+written by agents, between markers that the renderer keeps. A closed cycle
+waits for the next retro (retros.py), which covers every cycle closed since
+the last one.
 
 Pure state and files: no Herdr, no messaging. team.py runs the commands,
 checks who may call them, and tells the agents.
@@ -18,7 +20,7 @@ import time
 
 FOLDER = os.path.join(".orchestra", "cycles")
 DOCS = os.path.join("docs", "cycles")
-PHASES = ("align", "plan", "implement", "verify", "retro", "closed")
+PHASES = ("align", "plan", "implement", "verify", "closed")
 # Phases whose gate needs the human: what they approve.
 HUMAN_GATES = {"align": "the alignment", "plan": "the plan (this freezes it)", "verify": "the results"}
 # A light cycle (the default) merges align into plan and needs one approval,
@@ -32,11 +34,10 @@ CHECK_TAIL = 15  # output lines kept from a check run
 SKILLS = {"align": ("grill-with-docs", "orchestrator, with the human"),
           "plan": ("to-tickets", "orchestrator"),
           "implement": ("tdd", "members"),
-          "verify": ("code-review", "orchestrator"),
-          "retro": ("retro", "orchestrator")}
+          "verify": ("code-review", "orchestrator")}
 # Free-text sections: (key, heading, phase that fills it).
 SECTIONS = (("goal", "Goal", "align"), ("decisions", "Decisions", "align"),
-            ("team", "Team", "plan"), ("retro", "Retro", "retro"))
+            ("team", "Team", "plan"))
 SUBTASK_STATES = ("proposed", "countered", "agreed", "assigned", "done", "verified", "reopened")
 MARK = "<!-- horchestra:section {} -->"
 END = "<!-- /horchestra:section -->"
@@ -46,8 +47,6 @@ HINTS = {
     "goal": "One paragraph: the question, and what counts as done.",
     "decisions": "One line per decision from the grilling (D1, D2, ...), with links to ADRs.",
     "team": "One line per role: role, where its profile comes from, why it is on this cycle.",
-    "retro": "What went wrong per subtask, its cause, and the fixes (project, factory, lessons).",
-    "lessons": "Lessons or walks offered to the human after the retro, which they chose, and where each one is.",
 }
 
 
@@ -84,8 +83,10 @@ def load(root, number):
         raise CycleError(f"no cycle {number:03d}") from None
     except (OSError, ValueError) as exc:
         raise CycleError(f"cannot read cycle {number:03d}: {exc}") from exc
-    if not isinstance(state, dict) or state.get("phase") not in PHASES:
+    if not isinstance(state, dict) or state.get("phase") not in PHASES + ("retro",):
         raise CycleError(f"{_path(root, number)} is not a Horchestra cycle file")
+    if state["phase"] == "retro":  # from before retros left the cycle: closed, awaiting a retro
+        state["phase"] = "closed"
     return state
 
 
@@ -256,10 +257,12 @@ def render(state, kept):
     out += [f"- {v['n']}: {v['text']} ({v['at']})" for v in state["verification"]] or ["Nothing verified yet."]
     out += ["", "## Ad-hoc work", ""]
     out += [f"- #{a['task']} {a['role']}: {a['text']}" for a in state["adhoc"]] or ["None."]
-    out += [""] + section("retro", "Retro")
-    if phase in ("retro", "closed"):
+    out.append("")
+    if phase == "closed":
         out += ["## Process cost", "", cost_line(state), ""]
-    out += section("lessons", "Lessons")
+        retro = state.get("retro")
+        out += ["## Retro", "", f"Covered by retro {retro:03d} (docs/retros/)." if retro
+                else "Waits for the next retro, with the other cycles closed since the last one.", ""]
     out += ["## Approvals", ""]
     out += [f"- {a['phase']}: {HUMAN_GATES.get(a['phase'], a['phase'])} approved {a['at']} "
             f"via {a['route']}" for a in state["approvals"]] or ["None yet."]
@@ -284,7 +287,7 @@ def note_sessions(state, current, now=None):
     """Add the team's current conversations [(role, kind, session)] to the record.
 
     A row is never dropped: a fired member's or a respawned member's earlier
-    conversation stays listed until the retro has read it.
+    conversation stays listed until a retro has read it.
     """
     rows = state.setdefault("sessions", [])
     for role, kind, session in current:
@@ -313,7 +316,7 @@ def write_sessions(root, state):
     rows = state.get("sessions") or []
     if not rows:
         return
-    out = [f"# Conversations that took part in cycle {state['id']:03d}, for its retro.",
+    out = [f"# Conversations that took part in cycle {state['id']:03d}, for the retro that covers it.",
            "# Written by Horchestra; `horchestra-team cycle sessions` shows where each one is.", ""]
     for r in rows:
         out.append("[[session]]")
@@ -360,10 +363,6 @@ def cost_line(state, now=None):
             f"{c['tasks']} tasks, {c['reopens']} reopen{'s' * (c['reopens'] != 1)}, {c['adhoc']} ad hoc")
 
 
-def evidence_path(root, state):
-    return os.path.join(folder(root, state), "retro", "evidence.md")
-
-
 def approved(state, phase):
     return any(a["phase"] == phase for a in state["approvals"])
 
@@ -395,15 +394,6 @@ def missing(root, state, members, extra=()):
         out += [f"subtask {s['n']} is {s['status']}" for s in subs if s["status"] not in ("done", "verified")]
     elif phase == "verify":
         out += [f"subtask {s['n']} is {s['status']}, not verified" for s in subs if s["status"] != "verified"]
-    elif phase == "retro":
-        try:
-            with open(evidence_path(root, state)) as fh:
-                has_evidence = bool(fh.read().strip())
-        except OSError:
-            has_evidence = False
-        if not has_evidence:
-            out.append(f"{os.path.relpath(evidence_path(root, state), root)} is missing: the quoted passages "
-                       "the retro relied on, each tied to a subtask and a cause")
     if phase in ("implement", "verify") and pending_amendment(state):
         out.append(f"amendment A{pending_amendment(state)['n']} awaits the human's approval")
     return out + list(extra)

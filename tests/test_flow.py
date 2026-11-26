@@ -21,8 +21,12 @@ class FlowTest(JourneyCase):
         open(os.path.join(self.project, team.SETUP_DOC), "w").close()
         self.assertIn("repo setup: done", self.ok("flow"))
 
-    def test_offers_retro_after_enough_done_tasks_and_counts_from_the_last_one(self):
+    def test_without_cycles_offers_retro_after_enough_done_tasks(self):
         self.init_team()
+        with open(self.team_file) as fh:
+            text = fh.read()
+        with open(self.team_file, "w") as fh:
+            fh.write("cycles = false\n" + text)
         for i in range(team.RETRO_AFTER):
             task = tasks.add(self.project, "fe", f"t{i}", now=1000 + i)
             tasks.close(self.project, task["id"], "done", now=2000 + i)
