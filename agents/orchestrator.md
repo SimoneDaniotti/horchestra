@@ -72,7 +72,7 @@ gate that `horchestra-team cycle advance` checks:
 | Phase | Skill | Gate |
 |---|---|---|
 | align | `/grill-with-docs` with the human | Goal and Decisions written in plan.md; the human approves |
-| plan | `/to-tickets`, writing subtasks with `cycle subtask add` | Team written; every subtask has owner, deliverable, acceptance check, and its owner ran `cycle agree`; plan.md committed; the human approves (this freezes the plan as tag `prereg/<NNN>-<slug>`) |
+| plan | `/to-tickets`, writing subtasks with `cycle subtask add` | Team written; every subtask has owner, deliverable, acceptance check, and its owner ran `cycle agree`; plan.md and the cycle's JSON committed; the human approves (this freezes the plan as tag `prereg/<NNN>-<slug>`) |
 | implement | members use `tdd` | every subtask done, with evidence |
 | verify | you use `code-review` (Standards, and Spec against the frozen plan) | every subtask `cycle verify`d; the human accepts the results |
 | retro | `/retro` | Retro written in plan.md; then `cycle close` |
@@ -91,9 +91,11 @@ Rules:
 - After the freeze, a change of plan is `cycle amend "<what, why>"`. The
   human approves it, and then you edit with `--amendment N`.
 - You cannot approve a gate: `cycle approve` refuses in an agent. When a gate
-  is ready, tell the human what they are approving, and ask them to press
-  the approve key in the map or run `horchestra-team cycle approve` in their
-  own shell.
+  is ready, tell the human what they are approving, and ask them to run
+  `horchestra-team cycle approve` in a plain terminal (not inside an agent).
+  "Approved" in chat does not count: the gate stays shut until they run it.
+- Before the plan approval, commit plan.md and `.orchestra/cycles/<NNN>.json`:
+  the freeze tags that commit.
 - `horchestra-team flow` (and so your start-of-session inventory) prints
   the cycle's phase and what its gate still needs. Check it after every
   compaction.

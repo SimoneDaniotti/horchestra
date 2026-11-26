@@ -2383,6 +2383,11 @@ def cmd_hire(args):
     team["member"].append(member)
     save(space.team_file, team)
     task = tasks.add(space.root, args.role, args.task)
+    cycle = active_cycle(space) if cycles_on(team) else None
+    if cycle is not None:
+        # The first brief is unplanned work: the retro lists it with the ad-hoc tasks.
+        cycle_edit(space, lambda st: st["adhoc"].append(
+            {"task": task["id"], "role": args.role, "text": "(hire brief) " + task["text"]}))
     try:
         sync(space, only={args.role}, briefs={args.role: task})
     except (TeamError, hc.HerdrError) as exc:
@@ -2475,8 +2480,8 @@ PHASE_GUIDE = {
               "`horchestra-team cycle close`."),
     "closed": "The cycle is closed. Start the next one with `horchestra-team cycle start \"<title>\"`.",
 }
-APPROVE_HOW = ("the human approves with the map's approve key, or by running "
-               "`horchestra-team cycle approve` in their own shell (not in an agent)")
+APPROVE_HOW = ("the human runs `horchestra-team cycle approve` in a plain terminal, not inside an "
+               "agent; a reply in chat does not count")
 
 
 def cycles_on(team):
@@ -2550,9 +2555,11 @@ def freeze_plan(space, state):
     if not worktree.is_repo(space.root):
         return None
     rel = os.path.relpath(cycles.folder(space.root, state), space.root)
-    dirty = worktree.git(space.root, "status", "--porcelain", "--", rel, check=False).stdout.strip()
+    state_file = os.path.join(cycles.FOLDER, f"{state['id']:03d}.json")
+    dirty = worktree.git(space.root, "status", "--porcelain", "--untracked-files=all", "--",
+                         rel, state_file, check=False).stdout.strip()
     if dirty:
-        raise TeamError(f"commit {rel}/plan.md first, so the frozen plan is in the tag")
+        raise TeamError(f"commit {rel}/plan.md and {state_file} first, so the frozen plan is in the tag")
     tag = f"prereg/{state['id']:03d}-{state['slug']}"
     result = worktree.git(space.root, "tag", tag, check=False)
     if result.returncode != 0:
@@ -2630,6 +2637,8 @@ def cmd_cycle(args):
             state = cycles.start(space.root, " ".join(args.title))
         except cycles.CycleError as exc:
             raise TeamError(str(exc)) from exc
+        if worktree.is_repo(space.root):
+            worktree.exclude(space.root)  # lock files stay out of `git status`
         print(f"cycle {state['id']:03d} started: {cycle_rel_plan(space, state)}")
         enter_phase(space, me, state)
     elif action in ("advance", "close"):

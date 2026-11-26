@@ -18,7 +18,8 @@ import subprocess
 
 DIR = ".worktrees"
 BRANCH_PREFIX = "horchestra/"
-EXCLUDES = ("/.worktrees/", "/.claude/agents/horchestra-*.md", "/.agents/agents/horchestra-*/")
+EXCLUDES = ("/.worktrees/", "/.claude/agents/horchestra-*.md", "/.agents/agents/horchestra-*/",
+            "/.orchestra/*.lock", "/.orchestra/cycles/.lock", "/.orchestra/**/*.tmp")
 
 
 class WorktreeError(Exception):
@@ -62,7 +63,7 @@ def branch_exists(root, branch):
 
 
 def exclude(root):
-    """Keep worktrees and generated agent files out of every checkout's `git status`."""
+    """Keep worktrees, generated agent files and lock files out of every checkout's `git status`."""
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     path = os.path.join(common, "info", "exclude")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -75,7 +76,7 @@ def exclude(root):
     if missing:
         with open(path, "a") as fh:
             fh.write(("" if not have or have.endswith("\n") else "\n")
-                     + "# added by horchestra (member worktrees)\n" + "\n".join(missing) + "\n")
+                     + "# added by horchestra (generated files)\n" + "\n".join(missing) + "\n")
 
 
 def ensure(root, role, base):

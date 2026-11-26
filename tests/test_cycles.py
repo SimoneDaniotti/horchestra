@@ -190,6 +190,19 @@ class CycleJourneyTest(JourneyCase):
         self.assertIn("cycle: none open", self.ok("flow"))
         self.ok("assign", "econ", "no cycle, plain task")
 
+    def test_a_hire_brief_during_a_cycle_is_listed_as_adhoc(self):
+        self.ok("cycle", "start", "c9", pane=self.human)
+        self.hire("audit", "read the plan")
+        adhoc = self.cyc()["adhoc"]
+        self.assertEqual([a["role"] for a in adhoc], ["audit"])
+        self.assertIn("(hire brief) read the plan", adhoc[0]["text"])
+
+    def test_agents_never_get_prompt_suggestions(self):
+        import json
+        import team
+        with open(team.orchestrator_settings(team.resolve_space()[0], self.team_data())[1]) as fh:
+            self.assertIs(json.load(fh)["promptSuggestionEnabled"], False)
+
     def test_members_cannot_steer_the_cycle(self):
         self.assertIn("not a member", self.refused("cycle", "start", "x", pane=self.econ))
         self.ok("cycle", "start", "x")
@@ -217,7 +230,8 @@ class CycleJourneyTest(JourneyCase):
         self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
         self.ok("cycle", "agree", "1", pane=self.econ)
         fill(self.project, self.cyc(), team="econ")
-        self.assertIn("commit docs/cycles/001-c9/plan.md first", self.refused("cycle", "approve", pane=self.human))
+        self.assertIn("commit docs/cycles/001-c9/plan.md and .orchestra/cycles/001.json first",
+                      self.refused("cycle", "approve", pane=self.human))
         git("add", "-A")
         git("commit", "-qm", "plan")
         self.ok("cycle", "approve", pane=self.human)
