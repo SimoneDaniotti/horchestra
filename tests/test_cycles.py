@@ -349,7 +349,7 @@ class CycleJourneyTest(JourneyCase):
         self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
         self.ok("cycle", "agree", "1", pane=self.econ)
         fill(self.project, self.cyc(), team="econ")
-        self.assertIn("commit docs/cycles/001-c9/plan.md and .orchestra/cycles/001.json first",
+        self.assertIn("plan.md and the cycle's JSON are not committed yet",
                       self.refused("cycle", "approve", pane=self.human))
         git("add", "-A")
         git("commit", "-qm", "plan")

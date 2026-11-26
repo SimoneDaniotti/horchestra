@@ -383,6 +383,9 @@ def missing(root, state, members, extra=()):
     if phase == "plan":
         if not subs:
             out.append("no subtasks yet")
+        if uncommitted(root, state):
+            out.append("plan.md and the cycle's JSON are not committed yet (the orchestrator commits "
+                       "them when the plan is final)")
         for s in subs:
             if s["owner"] not in members:
                 out.append(f"subtask {s['n']}: owner {s['owner']} is not on the team")
@@ -404,6 +407,19 @@ def missing(root, state, members, extra=()):
     if phase in ("implement", "verify") and pending_amendment(state):
         out.append(f"amendment A{pending_amendment(state)['n']} awaits the human's approval")
     return out + list(extra)
+
+
+def uncommitted(root, state):
+    """True when the cycle's plan files have changes git has not recorded (False outside git)."""
+    import subprocess
+
+    rel = [os.path.relpath(folder(root, state), root), os.path.join(FOLDER, f"{state['id']:03d}.json")]
+    try:
+        out = subprocess.run(["git", "-C", root, "status", "--porcelain", "--untracked-files=all", "--", *rel],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return out.returncode == 0 and bool(out.stdout.strip())
 
 
 def next_phase(phase):
