@@ -757,6 +757,14 @@ def name_tabs(space, log=print):
                 tabs[tab] = role
 
 
+# The project's words, settled with the human during /grill-with-docs.
+GLOSSARY_RULE = ("Words: the project's terms are defined in GLOSSARY.md at the project root (and its "
+                 "decisions in docs/adr/), written with the human while aligning each cycle. Read it before "
+                 "your first task and again when it changes; use its terms in code, tests and reports. When a "
+                 "brief uses a word it does not define, or uses one differently, ask the orchestrator instead "
+                 "of guessing. ")
+
+
 def team_context(space, role):
     """Standing member instructions (a Claude member's session agent holds them)."""
     entry = space.entry(role) or {}
@@ -779,6 +787,7 @@ def team_context(space, role):
                  "run the tests, and commit. Never switch branches and never edit the main checkout; "
                  "the orchestrator reviews your branch and merges it.\n\n")
     kind = entry.get("kind") or space.team.get("default_kind", "claude")
+    text += GLOSSARY_RULE
     text += commit_rule(space.team, kind)
     if git_guard_on(space.team):
         text += ("Git: never push, `reset --hard`, `clean -f`, delete branches or "
