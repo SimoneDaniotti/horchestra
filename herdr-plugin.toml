@@ -10,6 +10,12 @@ platforms = ["linux", "macos"]
 command = ["python3", "team.py", "restore"]
 
 [[actions]]
+id = "approve-cycle"
+title = "Approve this space's cycle gate"
+contexts = ["workspace"]
+command = ["python3", "team.py", "cycle", "approve", "--via-key"]
+
+[[actions]]
 id = "toggle"
 title = "Toggle agent map"
 contexts = ["workspace"]

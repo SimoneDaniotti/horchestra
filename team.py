@@ -2585,8 +2585,9 @@ LIGHT_PLAN_GUIDE = ("This is a light cycle: align and plan are one conversation.
                     "ROLE --deliverable \"...\" --check \"...\" --check-cmd \"...\"` (not GitHub issues), "
                     "fill Team, and `cycle propose`. When all agree, commit plan.md and the cycle's JSON "
                     "and ask the human to approve the plan: their only approval in a light cycle.")
-APPROVE_HOW = ("the human runs `horchestra-team cycle approve` in a plain terminal, not inside an "
-               "agent; a reply in chat does not count")
+APPROVE_HOW = ("the human presses y twice in the agent map's cycle section, uses Herdr's \"Approve this "
+               "space's cycle gate\" action, or runs `horchestra-team cycle approve` in a plain terminal; "
+               "a reply in chat does not count")
 
 
 def cycles_on(team):
@@ -2982,6 +2983,25 @@ def member_dir(space, role):
 
 
 def cmd_cycle(args):
+    if getattr(args, "via_key", False) and os.environ.get("HERDR_PLUGIN_ID"):
+        # Herdr's approve key has no terminal: report as a notification.
+        import contextlib
+        import io
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                _cycle(args)
+        except TeamError as exc:
+            hc.call_quiet("notification", "show", "Horchestra: not approved", "--body", str(exc)[:300])
+            raise
+        lines = out.getvalue().strip().splitlines()
+        hc.call_quiet("notification", "show", "Horchestra", "--body", (lines[-1] if lines else "approved")[:300])
+        print(out.getvalue(), end="")
+        return
+    _cycle(args)
+
+
+def _cycle(args):
     action = args.action or "show"
     space, me = resolve_space(args.file, read_only=action == "show")
     if not cycles_on(space.team):
@@ -3044,8 +3064,13 @@ def cmd_cycle(args):
             print(f"{r['role']:<14}{r['kind']:<8}{r['session']}  ({r['first_seen']} to {r['last_seen']}{ended})")
             print(f"{'':<22}{where}")
     elif action == "approve":
-        if me.get("agent"):
+        via_key = getattr(args, "via_key", False)
+        if via_key and not os.environ.get("HERDR_PLUGIN_ID"):
+            raise TeamError("--via-key is for Herdr's approve key, not for typing")
+        if me.get("agent") and not via_key:
             raise TeamError("only the human approves: " + APPROVE_HOW)
+        if via_key:
+            os.environ["HORCHESTRA_APPROVE_ROUTE"] = "key"
         state = active_cycle(space)
         if state is None:
             raise TeamError("no open cycle")
@@ -3660,7 +3685,8 @@ def main(argv=None):
     start_p.add_argument("--size", choices=cycles.SIZES,
                          help="light (default): one approval, the plan; full: also the alignment and the results")
     cycle_sub.add_parser("advance", help="leave the phase when its gate is met")
-    cycle_sub.add_parser("approve", help="the human approves the current gate or a pending amendment")
+    approve_p = cycle_sub.add_parser("approve", help="the human approves the current gate or a pending amendment")
+    approve_p.add_argument("--via-key", action="store_true", help=argparse.SUPPRESS)
     close_p = cycle_sub.add_parser("close", help="close the cycle after its retro (releases the transcript copies)")
     close_p.add_argument("--keep-transcripts", action="store_true", help="keep the copies, e.g. for a paper")
     cycle_sub.add_parser("sessions", help="every conversation of the cycle and where its transcript is")
