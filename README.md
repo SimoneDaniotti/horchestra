@@ -116,6 +116,7 @@ to it. Press `?` in any map to see every key.
 | `c` | move into the cycle's subtasks (`Esc` back); the details box shows the selected subtask |
 | `y` `y` | approve the cycle's gate when it waits for you (press twice) |
 | `b` | show or hide the tasks and cycle sections |
+| `f` | open the file viewer on the selected subtask, task or agent (needs herdr-file-viewer) |
 | `[` `]` | activity plot: shorter / longer window (10m · 30m · 1h · 3h · 12h) |
 | `z` | zoom into the selected agent's session with [zoetrope](https://github.com/furkankly/zoetrope) |
 | `W` `A` `S` `D` (shift) | dock the maps (or the overview) at the top / left / bottom / right; remembered |
@@ -520,6 +521,26 @@ an Enter on an empty-looking input box cannot send a guessed prompt as
 yours. Claude members may run `git add` and `git commit` without asking;
 cycle tasks ask them to commit the failing test before the code.
 
+### Showing diffs: the file viewer
+
+With [herdr-file-viewer](https://github.com/smarzban/herdr-file-viewer)
+installed (`herdr plugin install smarzban/herdr-file-viewer`, plus
+`brew install git-delta glow bat`), `horchestra-team view` opens it beside the
+orchestrator in the team's space. Changed files show as diffs, Markdown
+renders, and code is highlighted:
+
+- `view subtask N`: a subtask's owner's folder, at verify;
+- `view factory`: the factory's pending retro proposals, before you
+  accept or reject them;
+- `view ROLE`: a worktree member's branch, before `merge`;
+- `view PATH:LINE` (or `PATH:FROM-TO`): one spot, e.g. a line a review
+  found.
+
+The orchestrator offers it at those moments. `f` in the map opens it on the
+selected subtask, task or agent. `setup` binds `prefix+f` (split) and
+`prefix+shift+f` (tab) to the viewer, and `prefix+a` to *Approve this space's
+cycle gate*, when those keys are free.
+
 ### The factory: roles every team is staffed from
 
 The factory is your own git repo of role prompts, skills and MCPs
@@ -538,6 +559,11 @@ horchestra-team factory reject              # sets the proposals aside (git stas
   to use it, kind and model, skills, MCPs, `writes` and the working agreement.
   Hiring from the factory copies the role into the project, records its
   version, and brings the agreement, so no onboarding interview is needed.
+- **Which project uses what:** `projects/<project>.toml` lists the factory
+  roles a project uses (member → `role@version`). Hiring from the factory,
+  `factory upgrade` and `fire` keep it current, and CATALOG.md shows each
+  role's "Used by". Roles themselves are shared, so an improvement reaches
+  every project that upgrades to it.
 - **Project facts** go in the project's `.orchestra/roles/<role>/ROLE.local.md`,
   which is added after the factory prompt.
 - **`writes`** limits a Claude member's file edits to those paths, through a

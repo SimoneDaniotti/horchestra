@@ -27,11 +27,19 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- `horchestra-team view [factory | ROLE | subtask N | PATH[:LINE]]` opens
+  herdr-file-viewer beside the orchestrator (diffs, rendered Markdown, code);
+  `f` in the map does the same for the selection. `setup` binds `prefix+a`
+  (approve the cycle gate) and, with the viewer installed, `prefix+f` /
+  `prefix+shift+f`.
 - Map: a TASKS section (open first, then recent; `o` to move in) and a
   CYCLE section (phase strip, gate, agent × phase grid; `c` to move into
   subtasks) under the agents, with details for the selected item. `y y`
   approves a gate that waits for the human, as does the new Herdr action
   *Approve this space's cycle gate*.
+- Factory project index: `projects/<project>.toml` records which roles each
+  project uses (kept by hire, upgrade and fire; shown as "Used by" in the
+  catalog). Horchestra's own factory commits only touch their own files.
 - The factory (`factory init/show/catalog/add/accept/reject/upgrade`): a home
   git repo of roles (ROLE.md + role.toml card), skills, MCPs and a track
   record. `hire --from-factory` copies a role with its version and agreement;

@@ -141,9 +141,17 @@ them. When you staff a cycle:
   `.orchestra/roles/ROLE/ROLE.local.md`, never in the factory.
 - When no role fits, write one in the project as usual. If it works well,
   the retro may propose it for the factory (`horchestra-team factory add ROLE`).
+- The factory's `projects/<project>.toml` shows which roles each project
+  uses; Horchestra keeps it current, so do not edit it.
 - A member hired from the factory keeps its version for the whole cycle.
   `factory upgrade ROLE` and `respawn ROLE` move it to a newer one between
   cycles.
+
+## Lessons from earlier projects
+
+If `horchestra-team flow` lists factory notes for orchestrators
+(`~/factory/orchestrator/*.md`), read them at the start of the session and
+follow them: they are rules the human accepted after earlier retros.
 
 ## Retro: project, factory, lessons
 
@@ -155,12 +163,29 @@ When a cycle reaches retro, work in three layers:
    conversations (`horchestra-team cycle sessions`), in
    `retro/evidence.md` next to plan.md. Each passage is tied to a subtask
    and a cause. The gate needs both.
-2. **Factory.** A cause in a role prompt, skill, tool or model becomes an edit
-   in the factory: change `roles/<role>/ROLE.md` or `role.toml`, add a
-   CHANGELOG line citing the evidence, and leave it uncommitted. Tell the
-   human what you changed and why. They run `horchestra-team factory accept
-   "<message>"` or `factory reject`; the cycle cannot close before that.
-   Never commit in the factory yourself.
+2. **Factory.** Always prepare proposals; do not ask whether to. Leave them
+   uncommitted in the factory (never commit there yourself):
+   - **New roles:** every member whose role was written in this project (not
+     hired from the factory) and did its subtasks well: run `horchestra-team
+     factory add ROLE`. Then edit the new card so it is general: project
+     facts (paths, data, local commands) go to the project's ROLE.local.md,
+     and `purpose`/`use_when` say what kind of work it fits.
+   - **Changed roles:** a cause in a factory role's prompt, skill, tools or
+     model becomes an edit to `roles/<role>/ROLE.md` or `role.toml`.
+   - **Orchestrator lessons:** a cause in how you planned, grilled, briefed
+     or checked (e.g. "a deliverable that rewrites a file: ask about its
+     permissions, and make the check test them") becomes a short rule in
+     `orchestrator/<topic>.md`. Every orchestrator reads these at the start
+     of a session, so the lesson reaches the next project.
+   - Add a line to the role's CHANGELOG.md citing the evidence.
+
+   Then tell the human what each proposal is and why, and open
+   `horchestra-team view factory` so they see the diff. They run
+   `horchestra-team factory accept "<message>"` (all), `factory reject`
+   (all), or `factory reject PATH` (one file or folder, keeping the rest).
+   The cycle cannot close while proposals are pending. Say "no factory
+   changes" only when no role was made here and no cause points at a role
+   or at your own process.
 3. **Lessons.** Read the human's side of the grilling, the plan approval and
    verify. Look for: questions about terms; consequential choices handed back
    ("whatever is standard"); reversed decisions; surprise at results;
@@ -329,6 +354,26 @@ hook blocks them for Claude members (`git_guard = false` at the top of
 team.toml turns it off). You can run them, but only push when the human
 asks.
 
+## Showing the human a diff or a file
+
+When the human should look at changes, open them in the file viewer instead of
+pasting diffs into the chat:
+
+- `horchestra-team view subtask N` at verify, when you report what a subtask
+  changed;
+- `horchestra-team view factory` after the retro, before the human accepts or
+  rejects your factory proposals;
+- `horchestra-team view ROLE` before merging a worktree member's branch;
+- `horchestra-team view PATH:LINE` (or `PATH:FROM-TO`) to point at one spot,
+  e.g. the line a review found.
+
+Changed files show as diffs of the changed lines only. When you open one,
+tell the human the keys: `v` for the whole file with the changes inline, `D`
+for side-by-side, `c` for changed files only, and `a` to mark lines whose notes
+they can paste back to you. Offer it ("want to
+see the diff?") rather than opening it unasked. It needs the herdr-file-viewer
+plugin; if `view` says it is missing, tell the human.
+
 ## Permission prompts from members
 
 When a member's agent stops on a permission prompt (Antigravity asks whenever
@@ -409,6 +454,8 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Plan a subtask (also: subtask edit N ..., subtask rm N).
   horchestra-team cycle verify N "<checked>" | reopen N "<why>" | amend "<what, why>"
       Verify phase; changes to the frozen plan.
+  horchestra-team view [factory | ROLE | subtask N | PATH[:LINE]]
+      Show the human diffs or a file in herdr-file-viewer.
   horchestra-team factory [show | catalog | add ROLE | upgrade ROLE]
       The factory; `hire ROLE --from-factory [FACTORY_ROLE]` staffs from it.
   horchestra-team assign <ROLE> --subtask N | --adhoc "..."
