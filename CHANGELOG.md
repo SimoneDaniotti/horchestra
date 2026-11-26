@@ -27,6 +27,11 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- Cycle conversations: every agent's conversation in a cycle (fired members'
+  too) is listed in `sessions.toml`, copied at each phase change so Claude's
+  cleanup cannot delete it before the retro, shown by `cycle sessions`, and
+  released by `cycle close` (`--keep-transcripts` keeps it). `install` advises
+  raising `cleanupPeriodDays` when it is below 60.
 - Everyone commits through one commit skill (`commit_custom` by default,
   `commit_skill` in team.toml): in members' instructions, agy members' too,
   and in `flow` for the orchestrator. Members commit their own work, test

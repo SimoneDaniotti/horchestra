@@ -342,7 +342,8 @@ Each slice is a commit set with tests, and each is usable on its own.
 3. **Skill driving**: typing the enforced skills at phase entry, the
    `to-tickets` overlay, and task briefs naming `tdd`.
 4. **Sessions**: `sessions.toml`, holding and releasing transcripts, keeping
-   fired members' ids, and the `cleanupPeriodDays` warning.
+   fired members' ids, and the `cleanupPeriodDays` warning. (Done: copies are
+   taken at every phase change, not only at verify.)
 5. **Map: task flow**: task edges, the task list, details (look at
    chief-of-staff-crew's flow board first).
 6. **Map: cycle section**: the phase strip, the agent × phase grid, cell

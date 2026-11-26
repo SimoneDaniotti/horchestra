@@ -479,6 +479,14 @@ While a cycle is open:
 - `done` on cycle work needs `--evidence`;
 - after the freeze, changes go through `cycle amend`, which you approve.
 
+Every conversation that takes part in a cycle is listed in
+`docs/cycles/<NNN>-<slug>/sessions.toml`, fired members' too. At each phase
+change Horchestra copies the transcripts to its state folder, so Claude
+Code's own cleanup (after `cleanupPeriodDays`, 30 by default) cannot delete
+them before the retro reads them. `horchestra-team cycle sessions` shows
+where each one is. `cycle close` deletes the copies, and `cycle close
+--keep-transcripts` keeps them.
+
 `cycle approve` refuses when run inside an agent, so you run it in a plain
 terminal; "approved" in chat does not count. The approval is logged in
 plan.md with how it was given. This makes it hard for an agent to approve
