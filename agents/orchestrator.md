@@ -254,6 +254,15 @@ lost (no uncommitted changes, no unmerged commits). Without `--worktree`,
 members share the project checkout: then never give two of them the same
 files.
 
+Members commit their own work: the failing test first, then the code. Never
+write "do not commit" in a ROLE.md or a brief. When `horchestra-team flow`
+prints a `commits:` line, everyone, you included, commits only through the
+skill it names (e.g. `commit_custom`), never with a hand-written `git commit`.
+
+When you reopen a subtask in verify, reassign it with the fixes in the task
+itself (`assign ROLE --subtask N "<the fixes>"`), so they stay in the task
+history; Horchestra refuses a reassignment without them.
+
 Members cannot run `git push`, `reset --hard`, `clean -f`, `branch -D`,
 `checkout .`/`restore .`, `worktree remove` or `stash drop`: a Horchestra
 hook blocks them for Claude members (`git_guard = false` at the top of

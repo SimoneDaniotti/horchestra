@@ -63,7 +63,8 @@ INVENTORY_NOTE = (
 GUARD_COMMAND = "python3 " + shlex.quote(os.path.join(PLUGIN_ROOT, "guard.py"))
 # Flow prompts: when the orchestrator offers the human a type-only skill.
 SETUP_DOC = os.path.join("docs", "agents", "issue-tracker.md")  # /setup-matt-pocock-skills writes it
-RETRO_AFTER = 8  # tasks done since the last retro before offering /retro
+RETRO_AFTER = 8
+DEFAULT_COMMIT_SKILL = "commit_custom"  # tasks done since the last retro before offering /retro
 SKILL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}")
 MEMORY_PLUGIN = "claude-mem@thedotmack"
 MEMORY_CHOICES = ("on", "off")
@@ -221,6 +222,8 @@ def validate(team, root, path="team.toml"):
         raise TeamError(f"{path}: name_tabs must be true or false")
     if "kit" in team and not isinstance(team["kit"], bool):
         raise TeamError(f"{path}: kit must be true or false")
+    if "commit_skill" in team and not isinstance(team["commit_skill"], str):
+        raise TeamError(f"{path}: commit_skill must be a string (\"\" turns the rule off)")
     if "cycles" in team and not isinstance(team["cycles"], bool):
         raise TeamError(f"{path}: cycles must be true or false")
     if "deny_skills" in team:
@@ -769,8 +772,10 @@ def team_context(space, role):
                  f"one). Before you report a task done, run `git merge {into}`, resolve any conflicts, "
                  "run the tests, and commit. Never switch branches and never edit the main checkout; "
                  "the orchestrator reviews your branch and merges it.\n\n")
+    kind = entry.get("kind") or space.team.get("default_kind", "claude")
+    text += commit_rule(space.team, kind)
     if git_guard_on(space.team):
-        text += ("Git: commit freely, but never push, `reset --hard`, `clean -f`, delete branches or "
+        text += ("Git: never push, `reset --hard`, `clean -f`, delete branches or "
                  "discard changes; the orchestrator merges and pushes (Horchestra blocks these "
                  "commands for Claude members). ")
     mates = roster(space, exclude=role)
@@ -863,6 +868,36 @@ def orchestrator_protocol(space, team):
 
 def claude_config_dir():
     return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+
+
+def commit_skill(team):
+    """(name, path) of the commit skill everyone must use, or None.
+
+    team.toml `commit_skill` names it ("" turns the rule off); by default it
+    is `commit_custom` when the human has ~/.claude/commands/commit_custom.md.
+    """
+    name = team.get("commit_skill", DEFAULT_COMMIT_SKILL)
+    if not name:
+        return None
+    for folder in ("commands", "skills"):
+        for path in (os.path.join(claude_config_dir(), folder, f"{name}.md"),
+                     os.path.join(claude_config_dir(), folder, name, "SKILL.md")):
+            if os.path.isfile(path):
+                return name, path
+    return None
+
+
+def commit_rule(team, kind="claude"):
+    """The instruction every agent gets about how to commit."""
+    found = commit_skill(team)
+    how = "Commit your own work: the failing test first, then the code that makes it pass. "
+    if not found:
+        return how
+    name, path = found
+    if kind == "claude":
+        return how + (f"Always commit through the `{name}` skill (`/{name}`, or the Skill tool), "
+                      "never with a hand-written `git commit`. ")
+    return how + f"Always commit exactly as {path} describes; read it before your first commit. "
 
 
 def memory_installed():
@@ -2115,6 +2150,10 @@ def flow_lines(space):
     """What the orchestrator should offer the human now, one line per prompt."""
     orch = space.team["orchestrator"]
     lines = cycle_lines(space)
+    found = commit_skill(space.team)
+    if found:
+        lines.append(f"commits: everyone, you included, commits only through the `{found[0]}` skill; members "
+                     "commit their own work (test first, then code); never tell a member not to commit")
     if os.path.isfile(os.path.join(space.root, SETUP_DOC)):
         lines.append(f"repo setup: done ({SETUP_DOC})")
     elif orch.get("repo_setup") == "declined":

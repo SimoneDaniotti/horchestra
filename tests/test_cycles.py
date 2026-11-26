@@ -235,6 +235,36 @@ class CycleJourneyTest(JourneyCase):
         with open(cycles.plan_path(self.project, self.cyc())) as fh:
             self.assertIn("Size: light", fh.read())
 
+    def test_everyone_commits_through_the_commit_skill(self):
+        import team
+        space = team.resolve_space()[0]
+        self.assertNotIn("commit_custom", team.commit_rule(space.team))  # not installed here
+        self.write(os.path.join(self.claude, "commands", "commit_custom.md"), "# Commit Command\n")
+        rule = team.commit_rule(space.team)
+        self.assertIn("Always commit through the `commit_custom` skill", rule)
+        self.assertIn("the failing test first", rule)
+        agy = team.commit_rule(space.team, "agy")
+        self.assertIn(os.path.join(self.claude, "commands", "commit_custom.md"), agy)
+        self.assertIn("commit_custom` skill", team.team_context(space, "econ"))
+        self.assertIn("commits: everyone, you included, commits only through the `commit_custom` skill",
+                      self.ok("flow"))
+        space.team["commit_skill"] = ""
+        self.assertIsNone(team.commit_skill(space.team))
+
+    def test_a_reopened_subtask_is_reassigned_with_its_fixes(self):
+        self.ok("cycle", "start", "q", pane=self.human)
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "agree", "1", pane=self.econ)
+        fill(self.project, self.cyc(), goal="g", decisions="d", team="econ")
+        self.ok("cycle", "approve", pane=self.human)
+        self.ok("assign", "econ", "--subtask", "1")
+        task = tasks.load(self.project)["tasks"][-1]["id"]
+        self.ok("done", str(task), "rows", "--evidence", "pytest ok", pane=self.econ)
+        self.ok("cycle", "reopen", "1", "errors lack the row id")
+        self.assertIn("say what to fix", self.refused("assign", "econ", "--subtask", "1"))
+        self.ok("assign", "econ", "--subtask", "1", "name the row id in every error")
+        self.assertIn("name the row id in every error", tasks.load(self.project)["tasks"][-1]["text"])
+
     def test_members_cannot_steer_the_cycle(self):
         self.assertIn("not a member", self.refused("cycle", "start", "x", pane=self.econ))
         self.ok("cycle", "start", "x")
