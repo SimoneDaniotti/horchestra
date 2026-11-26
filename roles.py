@@ -398,24 +398,31 @@ def _remove_legacy_agent(agents_dir, slug):
         os.remove(path)
 
 
+MEMBER_ALLOW = ("Bash(git add:*)", "Bash(git commit:*)")
+
+
 def settings_for(profile, plugins=None, guard=None):
-    """Per-session settings, or None when nothing needs overriding.
+    """Per-session settings for a Claude member.
 
     `plugins` ({"name@marketplace": bool}) switches Claude Code plugins on or
     off for this session only, whatever the human's own settings say.
     `guard` is a PreToolUse command run before each Bash call (guard.py).
     """
-    settings = {}
+    # Suggestions off: an Enter on an empty-looking box would send Claude's
+    # guessed next prompt as if the human typed it. Members commit their own
+    # work (the git guard still blocks pushes and destructive commands).
+    settings = {"promptSuggestionEnabled": False,
+                "permissions": {"allow": list(MEMBER_ALLOW)}}
     if guard:
         settings["hooks"] = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": guard}]}]}
     if profile.folder:
         # Load CLAUDE.md / rules from the --add-dir profile folder too.
         settings["env"] = {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}
     if profile.all_denied:
-        settings["permissions"] = {"deny": [f"Skill({p})" for p in profile.all_denied]}
+        settings["permissions"]["deny"] = [f"Skill({p})" for p in profile.all_denied]
     if plugins:
         settings["enabledPlugins"] = dict(plugins)
-    return settings or None
+    return settings
 
 
 def write_settings(state_dir, key, profile, plugins=None, guard=None):

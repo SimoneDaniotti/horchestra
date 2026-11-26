@@ -44,7 +44,9 @@ class LoadTest(unittest.TestCase):
         profile = roles.load(self.root, {}, {"role": "qa"})
         self.assertIsNone(profile.folder)
         self.assertTrue(profile.is_empty)
-        self.assertIsNone(roles.settings_for(profile))
+        settings = roles.settings_for(profile)
+        self.assertEqual(settings, {"promptSuggestionEnabled": False,
+                                    "permissions": {"allow": ["Bash(git add:*)", "Bash(git commit:*)"]}})
 
     def test_errors(self):
         with self.assertRaises(roles.RoleError):

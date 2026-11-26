@@ -813,7 +813,8 @@ def member_brief(member, task=None):
 def task_prompt(task):
     if task.get("subtask"):
         return (f"[horchestra] task #{task['id']} from the orchestrator: {task['text']}\n\n"
-                "Use the tdd skill: write the acceptance check as a failing test first, then make it pass. "
+                "Use the tdd skill: write the acceptance check as a failing test first, then make it pass; "
+                "commit the test, then the code. "
                 f"When it is finished, run `horchestra-team done {task['id']} \"<one-line summary>\" "
                 "--evidence \"<files, test command and result>\"`; if you cannot finish it, run "
                 f"`horchestra-team blocked {task['id']} \"<why>\"`.")
@@ -908,8 +909,9 @@ def refresh_kit(team, log=print):
 
 def orchestrator_settings(space, team):
     """--settings args for the orchestrator: the inventory hook, plus claude-mem on or off."""
-    settings = {"hooks": {"SessionStart": [{"matcher": INVENTORY_SOURCES, "hooks": [
-        {"type": "command", "command": f"printf '%s\\n' '{INVENTORY_NOTE}'"}]}]}}
+    settings = {"promptSuggestionEnabled": False,  # never send a guessed prompt as the human's
+                "hooks": {"SessionStart": [{"matcher": INVENTORY_SOURCES, "hooks": [
+                    {"type": "command", "command": f"printf '%s\\n' '{INVENTORY_NOTE}'"}]}]}}
     plugins = memory_plugins(team["orchestrator"].get("memory") == "on")
     if plugins:
         settings["enabledPlugins"] = plugins
