@@ -328,6 +328,88 @@ def _graph_box(canvas, node, y, x, w):
     canvas.put(y + 3, x, "╰" + "─" * inner + "╯", style)
 
 
+# ---- cycle graph ------------------------------------------------------------
+
+CYCLE_BOX_ROWS = 5  # side by side, every box has the same height
+CYCLE_MIN_BOX = 18  # narrower than this per box, the phases stack vertically
+
+
+def _cycle_lines(item, inner, wrap_chips):
+    """[(text, style)] inside a phase box: skill, who holds what, the human's part."""
+    lines = [(item["skill"], "dim")]
+    chips = item["chips"] or ("—" if item["status"] == "done" else "")
+    if chips:
+        if wrap_chips:
+            row = ""
+            for part in chips.split("  "):
+                if row and len(row) + 2 + len(part) > inner - 2:
+                    lines.append((row, None))
+                    row = part
+                else:
+                    row = f"{row}  {part}" if row else part
+            lines.append((row, None))
+        else:
+            lines.append((chips, None))
+    if item["human"]:
+        lines.append(("! approve: y y", "needs"))
+    elif item["approves"] and item["status"] != "done":
+        lines.append((f"you approve {item['approves'].split(' (')[0]}", "dim"))
+    return lines
+
+
+def _cycle_box(canvas, item, y, x, w, selected, lines, rows):
+    style = "sel_here" if selected and item["status"] == "now" else "sel" if selected else \
+        "here" if item["status"] == "now" else "border"
+    inner = w - 2
+    glyph = {"done": "✓", "now": "◉", "next": "○"}[item["status"]]
+    canvas.put(y, x, "╭" + "─" * inner + "╮", style)
+    canvas.put(y, x + 2, _fit(f" {glyph} {item['title']} ", inner - 2), "selname" if selected else "name")
+    for i in range(1, rows - 1):
+        canvas.put(y + i, x, "│" + " " * inner + "│", style)
+        if i - 1 < len(lines):
+            text, text_style = lines[i - 1]
+            canvas.put(y + i, x + 2, _fit(text, inner - 2), text_style)
+    canvas.put(y + rows - 1, x, "╰" + "─" * inner + "╯", style)
+
+
+def render_cycle(phases, width, selected=None):
+    """Phase boxes joined by arrows: left to right when wide, stacked when narrow.
+
+    canvas.edges holds the arrow into each phase (key "phase:<name>"), so the
+    map can run a pulse into the current one.
+    """
+    canvas = Canvas(width)
+    boxes = {}
+    n = len(phases)
+    if not n:
+        return canvas, boxes
+    gap = 4
+    across = (width - 2 - gap * (n - 1)) // n
+    if across >= CYCLE_MIN_BOX:
+        for i, item in enumerate(phases):
+            x = 1 + i * (across + gap)
+            lines = _cycle_lines(item, across - 2, wrap_chips=False)[:CYCLE_BOX_ROWS - 2]
+            _cycle_box(canvas, item, 0, x, across, item["key"] == selected, lines, CYCLE_BOX_ROWS)
+            boxes[item["key"]] = (0, CYCLE_BOX_ROWS - 1, x, x + across - 1)
+            if i:
+                canvas.put(2, x - gap, "─" * (gap - 1) + "▶", "dim")
+                canvas.edges.append((item["key"], [(2, x - gap + j) for j in range(gap)]))
+        return canvas, boxes
+    w = max(12, width - 2)
+    y = 0
+    for i, item in enumerate(phases):
+        lines = _cycle_lines(item, w - 2, wrap_chips=True)
+        rows = len(lines) + 2
+        if i:
+            mid = 1 + w // 2
+            canvas.put(y - 1, mid, "▼", "dim")
+            canvas.edges.append((item["key"], [(y - 1, mid)]))
+        _cycle_box(canvas, item, y, 1, w, item["key"] == selected, lines, rows)
+        boxes[item["key"]] = (y, y + rows - 1, 1, w)
+        y += rows + 1
+    return canvas, boxes
+
+
 # ---- live edges ------------------------------------------------------------
 
 HEAVY = str.maketrans("│─┬┴┼┌┐└┘├┤╭╮╰╯", "┃━┳┻╋┏┓┗┛┣┫┏┓┗┛")

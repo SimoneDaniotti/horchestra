@@ -108,11 +108,38 @@ def fit(text, width):
     return text if len(text) <= width else text[: max(0, width - 1)] + "…"
 
 
-def task_line(task, width, now=None):
+def task_words(task):
+    """What a task line says: the result once it is closed, else the brief."""
+    if task.get("state") in ("done", "blocked", "cancelled") and task.get("summary"):
+        return task["summary"]
+    return task.get("text", "")
+
+
+def task_head(task, now=None):
     glyph = TASK_GLYPH.get(task.get("state"), "?")
     sub = f" s{task['subtask']}" if task.get("subtask") else ""
-    head = f"{glyph} #{task['id']:<3} {task.get('role', '?'):<10}{age(task.get('updated'), now):>4}{sub} "
-    return fit(head + task.get("text", ""), width)
+    return f"{glyph} #{task['id']:<3} {task.get('role', '?'):<10}{age(task.get('updated'), now):>4}{sub} "
+
+
+def task_line(task, width, now=None):
+    return fit(task_head(task, now) + task_words(task), width)
+
+
+def task_block(task, width, rows, now=None):
+    """The selected task: its head, then its words wrapped over up to `rows` lines."""
+    head = task_head(task, now)
+    words, lines, line = task_words(task).split(), [], head
+    for word in words:
+        if len(line) + len(word) + (1 if line.strip() else 0) > width and line.strip():
+            lines.append(line)
+            line = " " * 6 + word
+        else:
+            line = (line + " " + word) if line and not line.endswith(" ") else line + word
+    lines.append(line)
+    if len(lines) > rows:
+        lines = lines[:rows]
+        lines[-1] = fit(lines[-1] + " …", width)
+    return [fit(x, width) for x in lines]
 
 
 def strip(board, width):
@@ -125,6 +152,83 @@ def strip(board, width):
     parts = [("●" if i < index else "◉" if i == index else "○") + " " + PHASE_SHORT[p]
              for i, p in enumerate(order)]
     return fit(" ─ ".join(parts), width)
+
+
+def phase_cells(board):
+    """{phase: [(owner, "1✓"), ...]} plus the orchestrator's job in the current phase."""
+    state = board.cycle
+    order = board.phases()
+    cells = {p: [] for p in order}
+    started = state["phase"] in ("implement", "verify", "retro", "closed")
+    for s in state["subtasks"]:
+        phase, glyph = SUBTASK_CELL.get(s["status"], ("plan", "?"))
+        if started and s["status"] == "agreed":
+            phase, glyph = "implement", "·"
+        if phase not in cells:
+            phase = order[0]
+        cells[phase].append((s["owner"], f"{s['n']}{glyph}"))
+    return cells
+
+
+def cycle_phases(board):
+    """One dict per phase for the cycle graph: title, state, skill line, chips, gate."""
+    state = board.cycle
+    if not state:
+        return []
+    order = board.phases()
+    current = state["phase"]
+    index = order.index(current) if current in order else len(order)
+    cells = phase_cells(board)
+    gate, human = board.gate()
+    out = []
+    for i, phase in enumerate(order):
+        status = "done" if i < index else "now" if i == index else "next"
+        light_plan = cycles.size(state) == "light" and phase == "plan"
+        skill = "grill-with-docs + to-tickets" if light_plan else cycles.SKILLS[phase][0]
+        chips = {}
+        for owner, mark in cells[phase]:
+            chips.setdefault(owner, []).append(mark)
+        line = "  ".join(f"{o} {' '.join(m)}" for o, m in chips.items())
+        if status == "now":
+            job = "grill" if light_plan else ORCH_CELL[phase]
+            line = (f"orch {job}" + (f"  {line}" if line else ""))
+        approve = cycles.human_gate(state, phase)
+        out.append({"key": "phase:" + phase, "phase": phase, "title": PHASE_SHORT[phase].upper(),
+                    "status": status, "skill": skill, "chips": line,
+                    "human": status == "now" and human, "approves": approve,
+                    "gate": gate if status == "now" else ""})
+    return out
+
+
+def phase_fields(board, phase):
+    """(label, text) pairs for the details box of one phase."""
+    item = next((p for p in cycle_phases(board) if p["phase"] == phase), None)
+    if item is None:
+        return []
+    state = board.cycle
+    fields = [("phase", f"{phase} · {item['status']} · double-click: read plan.md"), ("skill", item["skill"])]
+    kept = cycles.sections(board.root, state)
+    merged = cycles.size(state) == "light" and phase == "plan"
+    for key, label, owner in cycles.SECTIONS:
+        if owner == phase or (merged and owner == "align"):
+            text = " ".join(cycles.COMMENT_RE.sub("", kept.get(key) or "").split())
+            if text:
+                fields.append(({"decisions": "decide"}.get(key, key), text))
+    if item["approves"]:
+        when = next((a for a in state["approvals"] if a["phase"] == phase), None)
+        fields.append(("you", f"approve {item['approves']}" + (f" (done {when['at']} via {when['route']})" if when else "")))
+    if item["gate"]:
+        fields.append(("gate", item["gate"] + (" · y y approves" if item["human"] else "")))
+    for owner, mark in phase_cells(board).get(phase, []):
+        n = int("".join(ch for ch in mark if ch.isdigit()))
+        sub = next(s for s in state["subtasks"] if s["n"] == n)
+        fields.append((f"#{n}", f"{owner} · {sub['status']} · {sub['deliverable']}"))
+    return fields
+
+
+def plan_rel(board):
+    """plan.md relative to the project root, for the file viewer."""
+    return os.path.relpath(cycles.plan_path(board.root, board.cycle), board.root) if board.cycle else None
 
 
 def grid(board, width):

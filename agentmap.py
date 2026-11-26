@@ -42,6 +42,8 @@ TOGGLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "toggle.py")
 TEAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "team.py")
 BOARD_TASK_ROWS = 6  # task lines shown in the tasks section
 BOARD_SUBTASK_ROWS = 6
+BOARD_TASK_OPEN_ROWS = 6  # lines the selected task may wrap over
+BOARD_TASK_LINES = 3  # lines every other task may wrap over
 CONFIRM_SECONDS = 5.0  # the second `y` must come within this to approve
 
 
@@ -169,8 +171,10 @@ def help_lines(overview):
         ("i", "details box"),
         ("t", "activity plot"),
         ("o", "tasks: move into the list (Esc back)"),
-        ("c", "cycle: move into its subtasks (Esc back)"),
+        ("c", "cycle graph: arrows pick a phase, Enter its subtasks (Esc back)"),
+        ("click", "a task, a phase box (double: plan.md) or a subtask (double: its files)"),
         ("y y", "approve the cycle's gate when it waits for you"),
+        ("f", "file viewer on the selected subtask, task or agent"),
         ("b", "tasks and cycle sections"),
         ("[ ]", "activity: shorter / longer"),
         ("z", "zoom into agent (zoetrope)"),
@@ -292,6 +296,8 @@ class App:
         self.focus = "map"  # or "tasks" / "cycle": arrows move in that section
         self.board_sel = {"tasks": 0, "cycle": 0}
         self.confirm = 0.0  # when `y` was first pressed
+        self.cycle_phase = None  # selected phase box ("phase:<name>") in the cycle graph
+        self.cycle_sub = False  # Enter on a phase: arrows move through its subtasks
 
     # ---- data ---------------------------------------------------------------
 
@@ -537,7 +543,7 @@ class App:
             else:
                 here = "this space" if self.overview else "this tab"
                 # Most important first: narrow maps cut the end of this line.
-                self.put(h - 1, 1, f"{here}  ? keys  c cycle  o tasks  z zoom  wasd move  v view", attr["dim"])
+                self.put(h - 1, 1, f"{here}  ? keys  c cycle  o tasks  f files  z zoom  wasd move  v view", attr["dim"])
         self.last_draw = time.monotonic()
         self.screen.noutrefresh()
         curses.doupdate()
@@ -588,41 +594,69 @@ class App:
         items = b.task_items()
         if items:
             title = "TASKS" + ("  ↑↓ move · Esc back" if self.focus == "tasks" else "  o")
-            out.append(("── " + title + " " + "─" * w, attr["accent"] if self.focus == "tasks" else attr["dim"]))
+            out.append(("── " + title + " " + "─" * w, attr["accent"] if self.focus == "tasks" else attr["dim"],
+                        "board:tasks"))
             sel = min(self.board_sel["tasks"], len(items) - 1)
             start = max(0, min(sel - BOARD_TASK_ROWS + 1, len(items) - BOARD_TASK_ROWS))
             for i, task in enumerate(items[start:start + BOARD_TASK_ROWS], start):
                 style = attr.get("status:" + {"open": "working", "blocked": "blocked"}.get(task.get("state"), "idle"), 0)
                 if self.focus == "tasks" and i == sel:
-                    style = curses.A_REVERSE
-                out.append((" " + board.task_line(task, w - 2), style))
+                    # The selected task opens up over several lines, the rest stay one line each.
+                    for part in board.task_block(task, w - 2, BOARD_TASK_OPEN_ROWS):
+                        out.append((" " + part, curses.A_REVERSE, f"task:{i}"))
+                else:
+                    for part in board.task_block(task, w - 2, BOARD_TASK_LINES):
+                        out.append((" " + part, style, f"task:{i}"))
         if b.cycle:
             c = b.cycle
             title = f"CYCLE {c['id']:03d} · {cycles_size(c)} · {c['title']}"
             title += "  ↑↓ move · Esc back" if self.focus == "cycle" else "  c"
             out.append(("── " + board.fit(title, w - 4) + " " + "─" * w,
-                        attr["accent"] if self.focus == "cycle" else attr["dim"]))
-            out.append((" " + board.strip(b, w - 2), attr["name"]))
+                        attr["accent"] if self.focus == "cycle" else attr["dim"], "board:cycle"))
             gate, human = b.gate()
             if human:
                 out.append((" " + board.fit(gate + " · y y approves", w - 2), attr["needs"]))
             else:
                 out.append((" " + board.fit(gate, w - 2), attr["dim"]))
-            for row in board.grid(b, w - 2):
-                out.append((" " + row, 0))
-            if self.focus == "cycle":
+            phases = board.cycle_phases(b)
+            keys = [p["key"] for p in phases]
+            if self.cycle_phase not in keys:
+                current = next((p["key"] for p in phases if p["status"] == "now"), keys[-1] if keys else None)
+                self.cycle_phase = current
+            selected = self.cycle_phase if self.focus == "cycle" and not self.cycle_sub else None
+            canvas, boxes = views.render_cycle(phases, w, selected)
+            now = next((p["key"] for p in phases if p["status"] == "now"), None)
+            if self.animate and now:
+                frame = int(time.monotonic() / FRAME_SECONDS)
+                self.animating = views.animate_edges(canvas, {now}, frame) or self.animating
+            for y in range(len(canvas.rows)):
+                spots = [(x0, x1, key) for key, (y0, y1, x0, x1) in boxes.items() if y0 <= y <= y1]
+                out.append(("runs", canvas.runs(y), spots))
+            if self.focus == "cycle" and self.cycle_sub:
                 subs = b.subtask_items()
                 sel = min(self.board_sel["cycle"], max(0, len(subs) - 1))
                 for i, s in enumerate(subs[:BOARD_SUBTASK_ROWS]):
                     line = board.fit(f"{s['n']} {s['owner']:<10}{s['status']:<9}{s['deliverable']}", w - 2)
-                    out.append((" " + line, curses.A_REVERSE if i == sel else 0))
+                    out.append((" " + line, curses.A_REVERSE if i == sel else 0, f"sub:{i}"))
         if b.error:
             out.append((" " + board.fit(b.error, w - 2), attr["status:blocked"]))
         return out
 
     def draw_board(self, lines, y, rows):
-        for i, (text, style) in enumerate(lines[:rows]):
-            self.put(y + i, 0, text, style)
+        """Draw the sections and register their click targets in self.hits."""
+        w = self.screen.getmaxyx()[1]
+        for i, line in enumerate(lines[:rows]):
+            text, style = line[0], line[1]
+            target = line[2] if len(line) > 2 else None
+            if text == "runs":  # a row of the cycle graph: [(x, text, style name)]
+                for x, part, name in style:
+                    self.put(y + i, x, part, self.styles.get(name, 0))
+                for x0, x1, key in target or []:
+                    self.hits.append((y + i, y + i, x0, x1, key))
+            else:
+                self.put(y + i, 0, text, style)
+                if target:
+                    self.hits.append((y + i, y + i, 0, w - 1, target))
 
     def draw_activity(self, lanes, y, w):
         self.put(y, 0, "─" * w, self.styles["dim"])
@@ -714,6 +748,10 @@ class App:
             items = self.board.task_items()
             item = items[min(self.board_sel["tasks"], len(items) - 1)] if items else None
             title, fields = (f" task #{item['id']} ", board.task_fields(item)) if item else (" tasks ", [])
+        elif not self.cycle_sub:
+            phase = (self.cycle_phase or "phase:").split(":", 1)[1]
+            title = f" {phase} · double-click: plan.md · Enter: subtasks "
+            fields = board.phase_fields(self.board, phase) or [("", "no cycle")]
         else:
             subs = self.board.subtask_items()
             item = subs[min(self.board_sel["cycle"], len(subs) - 1)] if subs else None
@@ -722,11 +760,13 @@ class App:
         self.put(y, 0, "─" * w, attr["dim"])
         self.put(y, 2, title, attr["accent"] | curses.A_BOLD)
         row, label_w = y + 1, 7
-        for label, text in fields:
+        for n, (label, text) in enumerate(fields):
             budget = y + rows - row
             if budget <= 0:
                 break
-            chunk = wrap(text, max(8, w - label_w - 2), min(2, budget))
+            # The last fields keep a line each; this one may use the rest of the box.
+            keep = max(0, min(len(fields) - n - 1, budget - 1))
+            chunk = wrap(text, max(8, w - label_w - 2), max(1, budget - keep))
             self.put(row, 1, label, attr["dim"])
             for i, part in enumerate(chunk):
                 self.put(row + i, label_w + 1, part)
@@ -823,6 +863,40 @@ class App:
         self.flash((lines[-1] if lines else "approved")[:200])
         self.refresh()
 
+    def view_args(self):
+        """What `horchestra-team view` should open for the current selection."""
+        b = self.board
+        if self.focus == "cycle" and self.cycle_sub:
+            subs = b.subtask_items()
+            if subs:
+                return ["subtask", str(subs[min(self.board_sel["cycle"], len(subs) - 1)]["n"])]
+        elif self.focus == "cycle":
+            plan = board.plan_rel(b)
+            return [plan] if plan else []
+        elif self.focus == "tasks":
+            items = b.task_items()
+            if items:
+                return [items[min(self.board_sel["tasks"], len(items) - 1)].get("role", "")]
+        else:
+            role = tokens_of(self.raw.get(self.selected, {})).get(hc.TOKEN_ROLE)
+            if role and role != "orchestrator":
+                return [role]
+        return []
+
+    def view(self):
+        """`f`: open herdr-file-viewer on the selection (diffs of what changed)."""
+        if not self.board.team_file:
+            self.flash("no team in this space")
+            return
+        try:
+            proc = subprocess.run([sys.executable, TEAM, "--file", self.board.team_file, "view", *self.view_args()],
+                                  capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self.flash(f"file viewer: {exc}")
+            return
+        lines = (proc.stdout + proc.stderr).strip().splitlines()
+        self.flash((lines[-1] if lines else "opened the file viewer")[:200])
+
     def redock(self, side):
         """Move this view (every map in the space, or the overview) to `side`.
 
@@ -859,10 +933,39 @@ class App:
             return
         now = time.monotonic()
         repeat = self.last_click[1] == key and now - self.last_click[0] < 0.4
-        self.select(key)
         self.last_click = (now, key)
-        if bstate & curses.BUTTON1_DOUBLE_CLICKED or repeat:
+        double = bool(bstate & curses.BUTTON1_DOUBLE_CLICKED) or repeat
+        if self.click_board(key, double):
+            return
+        self.focus = "map"
+        self.select(key)
+        if double:
             self.activate()
+
+    def click_board(self, key, double):
+        """A click in the tasks or cycle section; False when `key` is an agent."""
+        kind, _, value = key.partition(":")
+        if kind == "board":
+            self.focus = "map" if self.focus == value else value
+            self.cycle_sub = False
+        elif kind == "task":
+            self.focus = "tasks"
+            self.board_sel["tasks"] = int(value)
+        elif kind == "phase":
+            self.focus = "cycle"
+            self.cycle_phase = key
+            self.cycle_sub = False
+            if double:
+                self.view()  # the plan, rendered in the file viewer
+        elif kind == "sub":
+            self.focus = "cycle"
+            self.cycle_sub = True
+            self.board_sel["cycle"] = int(value)
+            if double:
+                self.view()
+        else:
+            return False
+        return True
 
     def handle(self, key):
         if self.show_help and key in (ord("?"), ord("q"), 27):
@@ -876,13 +979,32 @@ class App:
         if key in (ord("o"), ord("c")):
             section = "tasks" if key == ord("o") else "cycle"
             self.focus = "map" if self.focus == section else section
+            self.cycle_sub = False
             self.show_board = True
             return True
         if key == 27 and self.focus != "map":
-            self.focus = "map"
+            if self.focus == "cycle" and self.cycle_sub:
+                self.cycle_sub = False
+            else:
+                self.focus = "map"
             return True
+        if self.focus == "cycle" and not self.cycle_sub:
+            keys = [p["key"] for p in board.cycle_phases(self.board)] if self.board.cycle else []
+            arrows = {curses.KEY_UP: -1, curses.KEY_LEFT: -1, ord("w"): -1, ord("a"): -1, ord("k"): -1,
+                      ord("h"): -1, curses.KEY_DOWN: 1, curses.KEY_RIGHT: 1, ord("s"): 1, ord("d"): 1,
+                      ord("j"): 1, ord("l"): 1}
+            if key in arrows and keys:
+                i = keys.index(self.cycle_phase) if self.cycle_phase in keys else 0
+                self.cycle_phase = keys[max(0, min(len(keys) - 1, i + arrows[key]))]
+                return True
+            if key in (curses.KEY_ENTER, 10, 13) and self.board.subtask_items():
+                self.cycle_sub = True
+                return True
         if key == ord("y"):
             self.approve()
+            return True
+        if key == ord("f"):
+            self.view()
             return True
         if key == ord("b"):
             self.show_board = not self.show_board

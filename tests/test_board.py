@@ -41,6 +41,12 @@ class BoardTest(unittest.TestCase):
         self.assertEqual([t["id"] for t in items], [2, 1])
         self.assertTrue(board.task_line(items[0], 60).startswith("● #2   audit"))
         self.assertTrue(board.task_line(items[1], 60).startswith("✓ #1"))
+        self.assertIn("ok", board.task_line(items[1], 60))  # a closed task shows its result
+        tasks.add(self.root, "econ", "a long brief " * 12)
+        block = board.task_block(self.board().task_items()[1], 40, 4)
+        self.assertEqual(len(block), 4)
+        self.assertTrue(block[-1].endswith("…"))
+        self.assertTrue(all(len(line) <= 40 for line in block))
 
     def test_cycle_strip_grid_and_gate(self):
         cycles.start(self.root, "q-values")  # light: starts in plan
@@ -72,22 +78,108 @@ class BoardTest(unittest.TestCase):
         fields = dict(board.subtask_fields(self.board(), 1))
         self.assertEqual((fields["check"], fields["cmd"]), ("tests pass", "pytest"))
 
+    def test_cycle_graph_stacks_when_narrow_and_runs_across_when_wide(self):
+        import views
+        cycles.start(self.root, "q-values")
+        with cycles.editing(self.root, 1) as st:
+            cycles.add_subtask(st, "econ", "qvals.py", "tests pass")
+        phases = board.cycle_phases(self.board())
+        self.assertEqual([p["status"] for p in phases], ["now", "next", "next", "next"])
+        self.assertIn("orch grill", phases[0]["chips"])
+        self.assertIn("econ 1?", phases[0]["chips"])
+        narrow, boxes = views.render_cycle(phases, 32, "phase:verify")
+        self.assertIn("◉ PLAN", narrow.text())
+        self.assertIn("▼", narrow.text())
+        self.assertEqual([k for k, _ in narrow.edges], ["phase:implement", "phase:verify", "phase:retro"])
+        self.assertLess(boxes["phase:plan"][0], boxes["phase:verify"][0])  # stacked
+        wide, boxes = views.render_cycle(phases, 120)
+        self.assertIn("───▶", wide.text())
+        self.assertEqual(boxes["phase:plan"][0], boxes["phase:retro"][0])  # one row
+        fill(self.root, cycles.load(self.root, 1), goal="Add BH q-values per family.", decisions="D1 stdlib only")
+        fields = dict(board.phase_fields(self.board(), "plan"))
+        self.assertIn("approve the plan", fields["you"])
+        self.assertEqual((fields["goal"], fields["decide"]), ("Add BH q-values per family.", "D1 stdlib only"))
+        self.assertEqual(board.plan_rel(self.board()), os.path.join("docs", "cycles", "001-q-values", "plan.md"))
+        self.assertIn("econ · proposed · qvals.py", fields["#1"])
+
     def test_map_draws_the_sections_and_details_follow_focus(self):
         tasks.add(self.root, "econ", "rows")
         cycles.start(self.root, "q-values")
         app = agentmap.App(None)
         app.styles = collections.defaultdict(int)
         app.board.refresh(self.panes)
-        text = "\n".join(t for t, _ in app.board_lines(70))
+        text = "\n".join("".join(r[1] for r in line[1]) if line[0] == "runs" else line[0]
+                          for line in app.board_lines(70))
         self.assertIn("TASKS", text)
         self.assertIn("CYCLE 001 · light · q-values", text)
-        self.assertIn("◉ plan", text)
+        self.assertIn("◉ PLAN", text)
         app.handle(ord("c"))
         self.assertEqual(app.focus, "cycle")
+        app.board_lines(70)  # picks the current phase
+        self.assertEqual(app.cycle_phase, "phase:plan")
+        app.handle(ord("j"))
+        self.assertEqual(app.cycle_phase, "phase:implement")
         app.handle(27)
         self.assertEqual(app.focus, "map")
         app.handle(ord("o"))
         self.assertEqual(app.focus, "tasks")
+        # Clicks: every task line and phase box is a target.
+        targets = {line[2] for line in app.board_lines(70) if len(line) > 2 and isinstance(line[2], str)}
+        self.assertIn("task:0", targets)
+        boxes = [k for line in app.board_lines(70) if line[0] == "runs" for _, _, k in line[2]]
+        self.assertIn("phase:verify", boxes)
+        with mock.patch.object(app, "view") as view:
+            app.click_board("phase:plan", double=True)
+            view.assert_called_once()  # double-click: plan.md in the file viewer
+        self.assertTrue(app.click_board("phase:verify", double=False))
+        self.assertEqual((app.focus, app.cycle_phase, app.cycle_sub), ("cycle", "phase:verify", False))
+        app.click_board("task:0", double=False)
+        self.assertEqual((app.focus, app.board_sel["tasks"]), ("tasks", 0))
+        self.assertFalse(app.click_board("w1:p2", double=False))  # an agent: the map handles it
+
+
+class ViewTest(JourneyCase):
+    def setUp(self):
+        super().setUp()
+        self.init_team()
+        self.econ = self.hire("econ", "warm-up")
+        self.calls = []
+        real = __import__("herdr_client").call
+
+        def call(*argv, **kw):
+            if argv[:3] == ("plugin", "pane", "open"):
+                self.calls.append(argv)
+                return {}
+            return real(*argv, **kw)
+        patcher = mock.patch("herdr_client.call", call)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def env_of(self, argv):
+        return dict(argv[i + 1].split("=", 1) for i, a in enumerate(argv) if a == "--env")
+
+    def test_view_opens_beside_the_orchestrator_on_the_right_root(self):
+        self.write(os.path.join(self.project, "README.md"), "x")
+        self.ok("view", "README.md:3")
+        argv = self.calls[-1]
+        self.assertEqual(argv[argv.index("--target-pane") + 1], self.orch)
+        self.assertNotIn("--workspace", argv)
+        env = self.env_of(argv)
+        self.assertEqual((env["HERDR_FILE_VIEWER_ROOT"], env["HERDR_FILE_VIEWER_OPEN"]),
+                         (self.project, "README.md:3"))
+        self.ok("view", "econ")
+        self.assertNotIn("HERDR_FILE_VIEWER_OPEN", self.env_of(self.calls[-1]))
+        self.assertIn("not a member, `factory`", self.run_team("view", "nope.txt")[2])
+
+    def test_map_f_key_views_the_selection(self):
+        app = agentmap.App(None)
+        app.focus = "cycle"
+        app.cycle_sub = True
+        app.board.cycle = {"subtasks": [{"n": 2, "owner": "econ"}]}
+        self.assertEqual(app.view_args(), ["subtask", "2"])
+        app.focus = "tasks"
+        app.board.tasks = [{"id": 1, "role": "econ", "state": "open", "text": "x"}]
+        self.assertEqual(app.view_args(), ["econ"])
 
 
 class ApproveRoutesTest(JourneyCase):
