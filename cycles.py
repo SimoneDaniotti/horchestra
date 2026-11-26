@@ -47,6 +47,7 @@ HINTS = {
     "decisions": "One line per decision from the grilling (D1, D2, ...), with links to ADRs.",
     "team": "One line per role: role, where its profile comes from, why it is on this cycle.",
     "retro": "What went wrong per subtask, its cause, and the fixes (project, factory, lessons).",
+    "lessons": "Lessons or walks offered to the human after the retro, which they chose, and where each one is.",
 }
 
 
@@ -256,6 +257,9 @@ def render(state, kept):
     out += ["", "## Ad-hoc work", ""]
     out += [f"- #{a['task']} {a['role']}: {a['text']}" for a in state["adhoc"]] or ["None."]
     out += [""] + section("retro", "Retro")
+    if phase in ("retro", "closed"):
+        out += ["## Process cost", "", cost_line(state), ""]
+    out += section("lessons", "Lessons")
     out += ["## Approvals", ""]
     out += [f"- {a['phase']}: {HUMAN_GATES.get(a['phase'], a['phase'])} approved {a['at']} "
             f"via {a['route']}" for a in state["approvals"]] or ["None yet."]
@@ -327,6 +331,39 @@ def write_sessions(root, state):
 # ---- gates ------------------------------------------------------------------
 
 
+def _when(text):
+    return time.mktime(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+
+
+def process_cost(state, now=None):
+    """What the process itself cost: minutes per phase, approvals, reopens, tasks."""
+    now = time.time() if now is None else now
+    marks = [(_when(state["started"]), "align" if size(state) == "full" else "plan")]
+    marks += [(_when(e["at"]), e["event"][6:]) for e in state.get("log", []) if e["event"].startswith("phase ")]
+    end = next((t for t, p in marks if p == "closed"), now)
+    phases = {}
+    for (t, phase), (t2, _) in zip(marks, marks[1:] + [(end, None)]):
+        if phase != "closed":
+            phases[phase] = phases.get(phase, 0) + max(0, t2 - t)
+    reopens = sum(1 for v in state["verification"] if v["text"].startswith("REOPENED"))
+    tasks = sum(len(s.get("tasks") or []) for s in state["subtasks"])
+    return {"minutes": round((end - marks[0][0]) / 60), "phases": {p: round(m / 60) for p, m in phases.items()},
+            "approvals": len(state["approvals"]), "reopens": reopens, "subtasks": len(state["subtasks"]),
+            "tasks": tasks, "adhoc": len(state["adhoc"])}
+
+
+def cost_line(state, now=None):
+    c = process_cost(state, now)
+    phases = ", ".join(f"{p} {m}" for p, m in c["phases"].items())
+    return (f"cycle {state['id']:03d} ({size(state)}): {c['minutes']} min ({phases}), "
+            f"{c['approvals']} approval{'s' * (c['approvals'] != 1)}, {c['subtasks']} subtasks, "
+            f"{c['tasks']} tasks, {c['reopens']} reopen{'s' * (c['reopens'] != 1)}, {c['adhoc']} ad hoc")
+
+
+def evidence_path(root, state):
+    return os.path.join(folder(root, state), "retro", "evidence.md")
+
+
 def approved(state, phase):
     return any(a["phase"] == phase for a in state["approvals"])
 
@@ -335,7 +372,7 @@ def pending_amendment(state):
     return next((a for a in state["amendments"] if not a.get("approved")), None)
 
 
-def missing(root, state, members):
+def missing(root, state, members, extra=()):
     """What the current phase still lacks, apart from the human's approval."""
     phase, kept, out = state["phase"], sections(root, state), []
     merged = size(state) == "light" and phase == "plan"  # align happens inside plan
@@ -355,21 +392,30 @@ def missing(root, state, members):
         out += [f"subtask {s['n']} is {s['status']}" for s in subs if s["status"] not in ("done", "verified")]
     elif phase == "verify":
         out += [f"subtask {s['n']} is {s['status']}, not verified" for s in subs if s["status"] != "verified"]
+    elif phase == "retro":
+        try:
+            with open(evidence_path(root, state)) as fh:
+                has_evidence = bool(fh.read().strip())
+        except OSError:
+            has_evidence = False
+        if not has_evidence:
+            out.append(f"{os.path.relpath(evidence_path(root, state), root)} is missing: the quoted passages "
+                       "the retro relied on, each tied to a subtask and a cause")
     if phase in ("implement", "verify") and pending_amendment(state):
         out.append(f"amendment A{pending_amendment(state)['n']} awaits the human's approval")
-    return out
+    return out + list(extra)
 
 
 def next_phase(phase):
     return PHASES[PHASES.index(phase) + 1]
 
 
-def gate_line(root, state, members):
+def gate_line(root, state, members, extra=()):
     """One line: what the phase needs before it can be left."""
     phase = state["phase"]
     if phase == "closed":
         return "closed"
-    todo = missing(root, state, members)
+    todo = missing(root, state, members, extra)
     if todo:
         return f"needs: {'; '.join(todo)}"
     if human_gate(state) and not approved(state, phase):

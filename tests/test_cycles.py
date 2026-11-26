@@ -9,7 +9,7 @@ import cycles
 import tasks
 
 
-def fill(root, state, **bodies):
+def fill(root, state, evidence_free=False, **bodies):
     """Write free text into plan.md sections, as an agent would."""
     path = cycles.plan_path(root, state)
     with open(path) as fh:
@@ -20,6 +20,11 @@ def fill(root, state, **bodies):
         text = text[:start] + "\n" + body + "\n" + text[end:]
     with open(path, "w") as fh:
         fh.write(text)
+    if "retro" in bodies and not evidence_free:
+        evidence = cycles.evidence_path(root, state)
+        os.makedirs(os.path.dirname(evidence), exist_ok=True)
+        with open(evidence, "w") as fh:
+            fh.write("- subtask 1, cause plan: \"quoted line\"\n")
 
 
 class CycleStateTest(unittest.TestCase):
@@ -177,12 +182,15 @@ class CycleJourneyTest(JourneyCase):
 
         # Retro, then close; plan.md holds the whole record.
         self.assertIn("Retro section of plan.md is empty", self.refused("cycle", "close"))
+        fill(self.project, self.cyc(), evidence_free=True, retro="1: bins off by one; cause: plan")
+        self.assertIn("retro/evidence.md is missing", self.refused("cycle", "close"))
         fill(self.project, self.cyc(), retro="1: bins off by one; cause: plan (check lacked the codebook)")
         self.ok("cycle", "close")
         self.assertEqual(self.cyc()["phase"], "closed")
         with open(cycles.plan_path(self.project, self.cyc())) as fh:
             plan = fh.read()
-        for expected in ("| 1 | econ | 12 verdict rows |", "REOPENED: codebook bins off by one",
+        for expected in ("## Process cost", "cycle 001 (full):", "3 approvals", "1 reopen",
+                         "| 1 | econ | 12 verdict rows |", "REOPENED: codebook bins off by one",
                          "fix a typo", "alignment approved", "results approved", "D1 size = seats"):
             self.assertIn(expected, plan)
         self.assertIn("cycle: none open", self.ok("flow"))
