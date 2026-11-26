@@ -348,22 +348,31 @@ def write_agy_agent_file(team_root, profile, team_context, extra_skills=()):
 
 
 # Antigravity's auto mode asks before a command that prompts another agent
-# (`horchestra-team done`, `message`), which would stall every report.
-AGY_SETTINGS = {"permissions": {"allow": ["command(horchestra-team)"]}}
+# (`horchestra-team done`, `message`), which would stall every report. It also
+# asks whenever its safety check cannot run (e.g. the checking model is out of
+# capacity), so team.toml's `agy_allow` prefixes skip that check too.
+AGY_ALWAYS_ALLOW = ("horchestra-team",)
 
 
-def agy_orchestrator_args(team_root, state_dir, key, protocol, skills=()):
+def agy_settings(allow=()):
+    """Antigravity session settings allowing commands that start with `allow`."""
+    prefixes = dict.fromkeys((*AGY_ALWAYS_ALLOW, *allow))
+    return {"permissions": {"allow": [f"command({p})" for p in prefixes]}}
+
+
+def agy_orchestrator_args(team_root, state_dir, key, protocol, skills=(), allow=()):
     """Launch args for an Antigravity orchestrator: its protocol as a custom agent."""
     name = write_agy_agent(team_root, ORCHESTRATOR_ROLE, "Horchestra orchestrator for this project's team.",
                            protocol.strip() + "\n", "the Horchestra plugin's agents/orchestrator.md",
                            skills=skills)
-    return ["--agent", name, "--settings", write_settings_file(state_dir, key, AGY_SETTINGS)]
+    return ["--agent", name, "--settings", write_settings_file(state_dir, key, agy_settings(allow))]
 
 
-def agy_args(team_root, state_dir, key, profile, team_context, extra_skills=(), agent_root=None):
+def agy_args(team_root, state_dir, key, profile, team_context, extra_skills=(), agent_root=None,
+             allow=()):
     """Launch args for an Antigravity member (before any user `args`)."""
     return ["--agent", write_agy_agent_file(agent_root or team_root, profile, team_context, extra_skills),
-            "--settings", write_settings_file(state_dir, key, AGY_SETTINGS)]
+            "--settings", write_settings_file(state_dir, key, agy_settings(allow))]
 
 
 def _ours_or_missing(path):

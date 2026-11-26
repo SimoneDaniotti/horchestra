@@ -1,6 +1,7 @@
 import argparse
 import contextlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -279,6 +280,22 @@ class AgyOrchestratorTest(unittest.TestCase):
         with mock.patch.object(team, "STATE_DIR", self.tmp.name):
             args = team.resume_launch(self.space, team.ORCHESTRATOR, "agy", "conv-9")
         self.assertEqual(args[:4], ["--conversation", "conv-9", "--agent", "horchestra-orchestrator"])
+
+    def test_agy_allow_prefixes_skip_the_safety_check(self):
+        self.space.team["agy_allow"] = ["uv run", "ls"]
+        self.space.team["orchestrator"]["agy_allow"] = ["make"]
+        team.validate(self.space.team, self.space.root)
+        with mock.patch.object(team, "STATE_DIR", self.tmp.name):
+            args = team.orchestrator_args(self.space, self.space.team)
+        with open(args[3]) as fh:
+            self.assertEqual(json.load(fh)["permissions"]["allow"],
+                             ["command(horchestra-team)", "command(uv run)", "command(ls)", "command(make)"])
+
+    def test_agy_allow_must_be_command_prefixes(self):
+        for bad in ("uv run", ["uv run", 3], [""], ["rm)"]):
+            self.space.team["agy_allow"] = bad
+            with self.assertRaises(team.TeamError):
+                team.validate(self.space.team, self.space.root)
 
     def test_memory_question_is_skipped(self):
         out = io.StringIO()

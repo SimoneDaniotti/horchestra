@@ -222,6 +222,8 @@ def validate(team, root, path="team.toml"):
         raise TeamError(f"{path}: kit must be true or false")
     if "deny_skills" in team:
         _check_strings(team["deny_skills"], f"{path}: deny_skills")
+    if "agy_allow" in team:
+        _check_allow(team["agy_allow"], f"{path}: agy_allow")
     entries = [("orchestrator", team["orchestrator"])]
     entries += [(f"member[{i}] ({m['role']})", m) for i, m in enumerate(team["member"])]
     for where, entry in entries:
@@ -245,6 +247,8 @@ def validate_entry(team, entry, root, where):
     for key in SKILL_FIELDS:
         if key in entry:
             _check_strings(entry[key], f"{where}.{key}")
+    if "agy_allow" in entry:
+        _check_allow(entry["agy_allow"], f"{where}.agy_allow")
     cwd = entry.get("cwd")
     if cwd:
         inside = os.path.realpath(os.path.join(root, cwd))
@@ -264,6 +268,18 @@ def _check_strings(value, where, allow_one=True):
         return
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise TeamError(f"{where} must be a list of strings")
+
+
+def _check_allow(value, where):
+    _check_strings(value, where, allow_one=False)
+    for prefix in value:
+        if not prefix.strip() or ")" in prefix:
+            raise TeamError(f"{where}: {prefix!r} must be a command prefix such as \"uv run\"")
+
+
+def agy_allow(team, entry):
+    """Command prefixes an agy agent runs without asking: team-wide, then its own."""
+    return [*team.get("agy_allow", []), *entry.get("agy_allow", [])]
 
 
 def reserved_args(args, kind="claude"):
@@ -913,7 +929,8 @@ def orchestrator_args(space, team):
         try:
             return roles.agy_orchestrator_args(
                 space.root, STATE_DIR, space.agent_name(ORCHESTRATOR), protocol,
-                kit.skill_paths(STATE_DIR, "orchestrator", kit_enabled(team))) + args
+                kit.skill_paths(STATE_DIR, "orchestrator", kit_enabled(team)),
+                allow=agy_allow(team, orch)) + args
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
     if kind == "claude":
@@ -1041,7 +1058,7 @@ def member_args(space, member, profile):
             return roles.agy_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile,
                                   team_context(space, member["role"]),
                                   kit.skill_paths(STATE_DIR, "member", kit_enabled(space.team)),
-                                  agent_root=agent_root) + args
+                                  agent_root=agent_root, allow=agy_allow(space.team, member)) + args
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
     if kind != "claude":
