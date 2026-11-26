@@ -27,6 +27,10 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- Everyone commits through one commit skill (`commit_custom` by default,
+  `commit_skill` in team.toml): in members' instructions, agy members' too,
+  and in `flow` for the orchestrator. Members commit their own work, test
+  first. Reassigning a reopened subtask needs the fixes as the task text.
 - Cycle sizes: `light` (default; one approval, the plan) and `full`.
   Subtasks take `--check-cmd`: `done` runs it in the member's folder and
   refuses while it fails, `cycle verify` re-runs it. Implement (and a light

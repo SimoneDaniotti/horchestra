@@ -485,6 +485,14 @@ plan.md with how it was given. This makes it hard for an agent to approve
 for you, but it doesn't make it impossible. `cycles = false` in team.toml
 turns cycles off.
 
+Everyone commits through one commit skill: by default `commit_custom`, when
+`~/.claude/commands/commit_custom.md` exists. Members are told so in their
+instructions; agy members get the file's path to follow. The orchestrator
+sees it in `horchestra-team flow`. `commit_skill = "<name>"` in team.toml
+picks another skill, and `commit_skill = ""` turns the rule off. A reopened
+subtask can only be reassigned with its fixes (`assign ROLE --subtask N
+"<the fixes>"`), so they stay in the task history.
+
 Agents Horchestra starts run with Claude Code's prompt suggestions off, so
 an Enter on an empty-looking input box cannot send a guessed prompt as
 yours. Claude members may run `git add` and `git commit` without asking;
