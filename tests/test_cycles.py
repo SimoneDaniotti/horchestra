@@ -1,0 +1,230 @@
+import os
+import subprocess
+import tempfile
+import unittest
+
+from tests import helpers  # noqa: F401
+from tests.test_journeys import JourneyCase
+import cycles
+import tasks
+
+
+def fill(root, state, **bodies):
+    """Write free text into plan.md sections, as an agent would."""
+    path = cycles.plan_path(root, state)
+    with open(path) as fh:
+        text = fh.read()
+    for key, body in bodies.items():
+        start = text.index(cycles.MARK.format(key)) + len(cycles.MARK.format(key))
+        end = text.index(cycles.END, start)
+        text = text[:start] + "\n" + body + "\n" + text[end:]
+    with open(path, "w") as fh:
+        fh.write(text)
+
+
+class CycleStateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+
+    def test_start_renders_plan_and_refuses_a_second_open_cycle(self):
+        state = cycles.start(self.root, "C9 firm-size heterogeneity!")
+        self.assertEqual((state["id"], state["slug"], state["phase"]), (1, "c9-firm-size-heterogeneity", "align"))
+        path = cycles.plan_path(self.root, state)
+        self.assertTrue(path.endswith(os.path.join("docs", "cycles", "001-c9-firm-size-heterogeneity", "plan.md")))
+        with open(path) as fh:
+            text = fh.read()
+        self.assertIn("# Cycle 001: C9 firm-size heterogeneity!", text)
+        self.assertIn("Skill: grill-with-docs", text)
+        with self.assertRaises(cycles.CycleError):
+            cycles.start(self.root, "another")
+
+    def test_free_text_survives_re_rendering_and_hints_do_not_count(self):
+        state = cycles.start(self.root, "q")
+        self.assertIn("the Goal section of plan.md is empty", cycles.missing(self.root, state, []))
+        fill(self.root, state, goal="Does size moderate the gap? Done = 12 verdict rows.")
+        with cycles.editing(self.root, 1) as st:
+            cycles.set_phase(st, "plan")
+        kept = cycles.sections(self.root, cycles.load(self.root, 1))
+        self.assertEqual(kept["goal"], "Does size moderate the gap? Done = 12 verdict rows.")
+        self.assertFalse(cycles.filled(kept["team"]))  # only its hint comment
+
+    def test_plan_gate_needs_agreed_subtasks_owned_by_members(self):
+        state = cycles.start(self.root, "q")
+        with cycles.editing(self.root, 1) as st:
+            cycles.set_phase(st, "plan")
+            cycles.add_subtask(st, "econ", "12 verdict rows", "audit replicates within 5%")
+            cycles.add_subtask(st, "ghost", "slides", "numbers match", needs=[1])
+        state = cycles.load(self.root, 1)
+        fill(self.root, state, team="econ, ghost")
+        todo = cycles.missing(self.root, state, ["econ"])
+        self.assertIn("subtask 1 is proposed, not agreed by econ", todo)
+        self.assertIn("subtask 2: owner ghost is not on the team", todo)
+        with self.assertRaises(cycles.CycleError):
+            cycles.answer(state, 1, "designer", True)  # not the owner
+        cycles.answer(state, 1, "econ", True)
+        self.assertEqual(cycles.subtask(state, 1)["status"], "agreed")
+        cycles.edit_subtask(state, 1, check="audit replicates within 1%")
+        self.assertEqual(cycles.subtask(state, 1)["status"], "proposed")  # agree again
+
+    def test_frozen_plan_changes_only_through_an_approved_amendment(self):
+        state = cycles.start(self.root, "q")
+        state["phase"] = "implement"
+        with self.assertRaises(cycles.CycleError):
+            cycles.add_subtask(state, "econ", "x", "y")
+        n = cycles.amend(state, "add a robustness subtask")
+        with self.assertRaises(cycles.CycleError):
+            cycles.add_subtask(state, "econ", "x", "y", amendment=n)  # not approved yet
+        self.assertIn("amendment A1 awaits the human's approval", cycles.missing(self.root, state, []))
+        state["amendments"][0]["approved"] = cycles.stamp()
+        self.assertEqual(cycles.add_subtask(state, "econ", "x", "y", amendment=n), 1)
+
+    def test_assign_order_follows_needs_and_phase(self):
+        state = cycles.start(self.root, "q")
+        state["phase"] = "plan"
+        cycles.add_subtask(state, "econ", "rows", "tests pass")
+        cycles.add_subtask(state, "audit", "replicate", "match", needs=[1])
+        for s in state["subtasks"]:
+            s["status"] = "agreed"
+        with self.assertRaises(cycles.CycleError):
+            cycles.ready_to_assign(state, 1, "econ")  # still planning
+        state["phase"] = "implement"
+        cycles.ready_to_assign(state, 1, "econ")
+        with self.assertRaisesRegex(cycles.CycleError, "needs 1 done first"):
+            cycles.ready_to_assign(state, 2, "audit")
+        cycles.finished(state, 1, "outputs/rows.csv; pytest 4 passed")
+        cycles.ready_to_assign(state, 2, "audit")
+
+
+class CycleJourneyTest(JourneyCase):
+    def setUp(self):
+        super().setUp()
+        self.init_team()
+        self.econ = self.hire("econ", "warm-up")
+        self.ok("done", "1", "warmed up", pane=self.econ)
+        tab = self.herdr.add_tab(self.ws, "shell")
+        self.human = self.herdr.root_pane(tab)  # a plain shell: the human
+
+    def cyc(self):
+        return cycles.active(self.project) or cycles.latest(self.project)
+
+    def orch_prompts(self, text):
+        return [p for p in self.herdr.prompts_to(self.orch) if text in p]
+
+    def refused(self, *argv, pane=None):
+        code, _, err = self.run_team(*argv, pane=pane)
+        self.assertEqual(code, 1, err)
+        return err
+
+    def test_a_full_cycle_is_enforced_from_align_to_close(self):
+        out = self.ok("cycle", "start", "c9 firm size", pane=self.human)
+        self.assertIn("cycle 001 started", out)
+        self.assertTrue(self.orch_prompts("/grill-with-docs cycle 001: c9 firm size"))
+        self.assertIn("cycle 001 \"c9 firm size\": phase align", self.ok("flow"))
+
+        # Align: gate needs the sections, then the human.
+        self.assertIn("Goal section of plan.md is empty", self.refused("cycle", "advance"))
+        fill(self.project, self.cyc(), goal="Does size moderate the gap?", decisions="D1 size = seats")
+        self.assertIn("needs the human to approve the alignment", self.refused("cycle", "advance"))
+        self.assertIn("only the human approves", self.refused("cycle", "approve"))  # orchestrator pane
+        self.ok("cycle", "approve", pane=self.human)
+        self.assertEqual(self.cyc()["phase"], "plan")
+        self.assertTrue(self.orch_prompts("/to-tickets cycle 001"))
+
+        # Plan: subtasks, owner agreement, assign refused before the freeze.
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "12 verdict rows",
+                "--check", "pytest tests/test_c9.py passes")
+        self.assertIn("is open (plan)", self.refused("assign", "econ", "start early"))
+        self.ok("cycle", "propose")
+        ask = self.herdr.prompts_to(self.econ)[-1]
+        self.assertIn("subtask 1 is proposed for you", ask)
+        self.assertIn("horchestra-team cycle agree 1", ask)
+        self.assertIn("only it agrees", self.refused("cycle", "agree", "1"))  # the orchestrator cannot
+        self.ok("cycle", "counter", "1", "need the codebook first", pane=self.econ)
+        self.assertTrue(self.orch_prompts("econ countered subtask 1"))
+        self.ok("cycle", "subtask", "edit", "1", "--check", "pytest tests/test_c9.py passes; matches codebook")
+        self.ok("cycle", "agree", "1", pane=self.econ)
+        self.assertTrue(self.orch_prompts("All subtasks are agreed"))
+        self.assertIn("Team section of plan.md is empty", self.refused("cycle", "approve", pane=self.human))
+        fill(self.project, self.cyc(), team="econ: verdict rows")
+        self.ok("cycle", "approve", pane=self.human)
+        self.assertEqual((self.cyc()["phase"], self.cyc()["frozen_at"]), ("implement", None))  # no git here
+
+        # Implement: assign by subtask, tdd brief, done needs evidence.
+        self.assertIn("--subtask N", self.refused("assign", "econ", "something else"))
+        self.ok("assign", "econ", "--adhoc", "fix a typo")
+        self.ok("assign", "econ", "--subtask", "1")
+        brief = self.herdr.prompts_to(self.econ)[-1]
+        self.assertIn("Cycle 001, subtask 1: 12 verdict rows", brief)
+        self.assertIn("Use the tdd skill", brief)
+        task = [t for t in tasks.load(self.project)["tasks"] if t.get("subtask") == 1][0]
+        self.assertIn("--evidence", self.refused("done", str(task["id"]), "rows done", pane=self.econ))
+        self.ok("done", str(task["id"]), "rows done", "--evidence", "outputs/c9.csv; pytest 3 passed",
+                pane=self.econ)
+        self.assertEqual(cycles.subtask(self.cyc(), 1)["status"], "done")
+        self.ok("cycle", "advance")
+        self.assertEqual(self.cyc()["phase"], "verify")
+
+        # Verify: reopen, redo, verify, the human accepts.
+        self.ok("cycle", "reopen", "1", "codebook bins off by one")
+        self.ok("assign", "econ", "--subtask", "1", "fix the bins")
+        task = tasks.load(self.project)["tasks"][-1]
+        self.ok("done", str(task["id"]), "fixed", "--evidence", "pytest 4 passed", pane=self.econ)
+        self.assertIn("not verified", self.refused("cycle", "approve", pane=self.human))
+        self.ok("cycle", "verify", "1", "Spec ok vs acceptance check; Standards ok")
+        self.ok("cycle", "approve", pane=self.human)
+        self.assertEqual(self.cyc()["phase"], "retro")
+        self.assertTrue(self.orch_prompts("/retro cycle 001"))
+
+        # Retro, then close; plan.md holds the whole record.
+        self.assertIn("Retro section of plan.md is empty", self.refused("cycle", "close"))
+        fill(self.project, self.cyc(), retro="1: bins off by one; cause: plan (check lacked the codebook)")
+        self.ok("cycle", "close")
+        self.assertEqual(self.cyc()["phase"], "closed")
+        with open(cycles.plan_path(self.project, self.cyc())) as fh:
+            plan = fh.read()
+        for expected in ("| 1 | econ | 12 verdict rows |", "REOPENED: codebook bins off by one",
+                         "fix a typo", "alignment approved", "results approved", "D1 size = seats"):
+            self.assertIn(expected, plan)
+        self.assertIn("cycle: none open", self.ok("flow"))
+        self.ok("assign", "econ", "no cycle, plain task")
+
+    def test_members_cannot_steer_the_cycle(self):
+        self.assertIn("not a member", self.refused("cycle", "start", "x", pane=self.econ))
+        self.ok("cycle", "start", "x")
+        self.assertIn("only the human approves", self.refused("cycle", "approve", pane=self.econ))
+        self.assertIn("not a member", self.refused("cycle", "advance", pane=self.econ))
+
+    def test_cycles_can_be_turned_off(self):
+        with open(self.team_file) as fh:
+            text = fh.read()
+        with open(self.team_file, "w") as fh:
+            fh.write("cycles = false\n" + text)
+        self.assertIn("cycles are off", self.refused("cycle", "start", "x"))
+        self.assertNotIn("cycle:", self.ok("flow"))
+
+    def test_plan_is_tagged_when_frozen_in_a_git_repo(self):
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        os.rmdir(os.path.join(self.project, ".git"))
+        git = lambda *a: subprocess.run(["git", "-C", self.project, *a], env=env, check=True,  # noqa: E731
+                                        capture_output=True)
+        git("init", "-q")
+        self.ok("cycle", "start", "c9", pane=self.human)
+        fill(self.project, self.cyc(), goal="g", decisions="d")
+        self.ok("cycle", "approve", pane=self.human)
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "agree", "1", pane=self.econ)
+        fill(self.project, self.cyc(), team="econ")
+        self.assertIn("commit docs/cycles/001-c9/plan.md first", self.refused("cycle", "approve", pane=self.human))
+        git("add", "-A")
+        git("commit", "-qm", "plan")
+        self.ok("cycle", "approve", pane=self.human)
+        self.assertEqual(self.cyc()["frozen_at"], "prereg/001-c9")
+        tags = subprocess.run(["git", "-C", self.project, "tag"], capture_output=True, text=True).stdout
+        self.assertIn("prereg/001-c9", tags)
+
+
+if __name__ == "__main__":
+    unittest.main()

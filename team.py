@@ -25,6 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import herdr_client as hc  # noqa: E402
+import cycles  # noqa: E402
 import kit  # noqa: E402
 import outbox  # noqa: E402
 import roles  # noqa: E402
@@ -220,6 +221,8 @@ def validate(team, root, path="team.toml"):
         raise TeamError(f"{path}: name_tabs must be true or false")
     if "kit" in team and not isinstance(team["kit"], bool):
         raise TeamError(f"{path}: kit must be true or false")
+    if "cycles" in team and not isinstance(team["cycles"], bool):
+        raise TeamError(f"{path}: cycles must be true or false")
     if "deny_skills" in team:
         _check_strings(team["deny_skills"], f"{path}: deny_skills")
     if "agy_allow" in team:
@@ -808,6 +811,12 @@ def member_brief(member, task=None):
 
 
 def task_prompt(task):
+    if task.get("subtask"):
+        return (f"[horchestra] task #{task['id']} from the orchestrator: {task['text']}\n\n"
+                "Use the tdd skill: write the acceptance check as a failing test first, then make it pass. "
+                f"When it is finished, run `horchestra-team done {task['id']} \"<one-line summary>\" "
+                "--evidence \"<files, test command and result>\"`; if you cannot finish it, run "
+                f"`horchestra-team blocked {task['id']} \"<why>\"`.")
     return (f"[horchestra] task #{task['id']} from the orchestrator: {task['text']}\n\n"
             f"When it is finished, run `horchestra-team done {task['id']} \"<one-line summary>\"`; "
             f"if you cannot finish it, run `horchestra-team blocked {task['id']} \"<why>\"`.")
@@ -2103,7 +2112,7 @@ def tutors(space):
 def flow_lines(space):
     """What the orchestrator should offer the human now, one line per prompt."""
     orch = space.team["orchestrator"]
-    lines = []
+    lines = cycle_lines(space)
     if os.path.isfile(os.path.join(space.root, SETUP_DOC)):
         lines.append(f"repo setup: done ({SETUP_DOC})")
     elif orch.get("repo_setup") == "declined":
@@ -2438,6 +2447,302 @@ def cmd_fire(args):
     print(f"fired {role}")
 
 
+# ---- cycles -------------------------------------------------------------
+
+# What the orchestrator does in each phase ({plan} is the plan.md path).
+PHASE_GUIDE = {
+    "align": ("Grill the human with /grill-with-docs (typed in for you) and write the Goal and "
+              "Decisions sections of {plan}. When both are written, ask the human to approve the "
+              "alignment."),
+    "plan": ("Run /to-tickets (typed in for you), but record each subtask with `horchestra-team "
+             "cycle subtask add --owner ROLE --deliverable \"...\" --check \"...\" [--needs N,M]`: "
+             "they render into {plan}; do not open GitHub issues for them. Fill the Team section. "
+             "Then `horchestra-team cycle propose` sends each owner its subtasks to agree or "
+             "counter. When all agree, commit {plan} and ask the human to approve the plan; "
+             "approving freezes it."),
+    "implement": ("Assign each agreed subtask with `horchestra-team assign ROLE --subtask N` once "
+                  "the subtasks it needs are done. Members use the tdd skill on the acceptance "
+                  "check and close with `done N \"...\" --evidence \"...\"`. A change of plan is "
+                  "`horchestra-team cycle amend \"<what, why>\"`, approved by the human."),
+    "verify": ("Review each done subtask with the code-review skill: Standards, and Spec against "
+               "the frozen plan and its acceptance check. Then `horchestra-team cycle verify N "
+               "\"<what you checked>\"`, or `cycle reopen N \"<why>\"` and assign it again. When "
+               "all are verified, ask the human to accept the results."),
+    "retro": ("Run the retro (/retro typed in for you) over this cycle: write the Retro section "
+              "of {plan} with what went wrong per subtask and its cause, then "
+              "`horchestra-team cycle close`."),
+    "closed": "The cycle is closed. Start the next one with `horchestra-team cycle start \"<title>\"`.",
+}
+APPROVE_HOW = ("the human approves with the map's approve key, or by running "
+               "`horchestra-team cycle approve` in their own shell (not in an agent)")
+
+
+def cycles_on(team):
+    return team.get("cycles", True) is not False
+
+
+def member_roles(space):
+    return [m["role"] for m in space.team["member"]]
+
+
+def active_cycle(space):
+    try:
+        return cycles.active(space.root)
+    except cycles.CycleError as exc:
+        raise TeamError(str(exc)) from exc
+
+
+def cycle_rel_plan(space, state):
+    return os.path.relpath(cycles.plan_path(space.root, state), space.root)
+
+
+def cycle_lines(space):
+    """The flow line for the cycle: where it is and what it needs next."""
+    if not cycles_on(space.team):
+        return []
+    state = active_cycle(space)
+    if state is None:
+        return ["cycle: none open -> for new macro work run `horchestra-team cycle start \"<title>\"`; "
+                "small fixes go through `horchestra-team assign ROLE --adhoc \"...\"`"]
+    skill, who = cycles.SKILLS[state["phase"]]
+    gate = cycles.gate_line(space.root, state, member_roles(space))
+    return [f"cycle {state['id']:03d} \"{state['title']}\": phase {state['phase']} (skill {skill}, "
+            f"{who}); {gate}; plan: {cycle_rel_plan(space, state)}"]
+
+
+def refuse_members(space, me, what):
+    role = caller_role(space, me)
+    if role and role != ORCHESTRATOR:
+        raise TeamError(f"{what} is for the orchestrator or the human, not a member")
+
+
+def tell_orchestrator(space, me, text):
+    orch = space.pane(ORCHESTRATOR)
+    if orch and orch.get("agent") and orch.get("pane_id") != me.get("pane_id"):
+        prompt(orch["pane_id"], text)
+
+
+def enter_phase(space, me, state):
+    """Start the phase's skill in the orchestrator and tell it what to do."""
+    phase, plan = state["phase"], cycle_rel_plan(space, state)
+    guide = f"[horchestra] cycle {state['id']:03d} is now in {phase}. " + PHASE_GUIDE[phase].format(plan=plan)
+    orch = space.pane(ORCHESTRATOR)
+    if not orch or not orch.get("agent"):
+        print(guide)
+        return
+    texts = {"align": f"cycle {state['id']:03d}: {state['title']}. Write the outcome into {plan}.",
+             "plan": f"cycle {state['id']:03d}: subtasks go into {plan} via `horchestra-team cycle subtask add`, "
+                     "not GitHub issues; each needs an owner, a deliverable and an acceptance check.",
+             "retro": f"cycle {state['id']:03d}: read {plan}, its verification log, `horchestra-team tasks --all` "
+                      "and the members' conversations; write the Retro section."}
+    if orch.get("pane_id") != me.get("pane_id"):
+        prompt(orch["pane_id"], guide)
+    else:
+        print(guide)
+    if phase in texts:
+        prompt(orch["pane_id"], f"/{cycles.SKILLS[phase][0]} {texts[phase]}")
+
+
+def freeze_plan(space, state):
+    """Tag the committed plan when leaving the plan phase; the tag, or None outside git."""
+    if not worktree.is_repo(space.root):
+        return None
+    rel = os.path.relpath(cycles.folder(space.root, state), space.root)
+    dirty = worktree.git(space.root, "status", "--porcelain", "--", rel, check=False).stdout.strip()
+    if dirty:
+        raise TeamError(f"commit {rel}/plan.md first, so the frozen plan is in the tag")
+    tag = f"prereg/{state['id']:03d}-{state['slug']}"
+    result = worktree.git(space.root, "tag", tag, check=False)
+    if result.returncode != 0:
+        raise TeamError(f"could not tag {tag}: {(result.stderr or result.stdout).strip()}")
+    return tag
+
+
+def cycle_transition(space, me, number, route=None):
+    """Move the cycle to its next phase (gate checked); `route` records the human's approval.
+
+    Leaving plan tags the committed plan first, so a plan that is not
+    committed records neither the approval nor the move.
+    """
+    state = cycles.load(space.root, number)
+    tag = freeze_plan(space, state) if state["phase"] == "plan" else None
+    with cycles.editing(space.root, number) as state:
+        if route:
+            state["approvals"].append({"phase": state["phase"], "at": cycles.stamp(), "route": route})
+            cycles.log(state, f"{state['phase']} approved via {route}")
+        if tag:
+            state["frozen_at"] = tag
+        cycles.set_phase(state, cycles.next_phase(state["phase"]))
+    print(f"cycle {number:03d}: now in {state['phase']}" + (f" (plan frozen at {tag})" if tag else ""))
+    enter_phase(space, me, state)
+    return state
+
+
+def cycle_edit(space, fn):
+    """Apply `fn(state)` to the open cycle under its lock; returns (state, result)."""
+    state = active_cycle(space)
+    if state is None:
+        raise TeamError("no open cycle (`horchestra-team cycle start \"<title>\"`)")
+    try:
+        with cycles.editing(space.root, state["id"]) as state:
+            result = fn(state)
+    except cycles.CycleError as exc:
+        raise TeamError(str(exc)) from exc
+    return state, result
+
+
+def print_cycle(space, state):
+    if state is None:
+        print("no cycle yet (`horchestra-team cycle start \"<title>\"`)")
+        return
+    skill = " · skill " + cycles.SKILLS[state["phase"]][0] if state["phase"] in cycles.SKILLS else ""
+    print(f"cycle {state['id']:03d} \"{state['title']}\" · phase {state['phase']}{skill}")
+    print(f"  {cycles.gate_line(space.root, state, member_roles(space))}")
+    print(f"  plan: {cycle_rel_plan(space, state)}" + (f" · frozen at {state['frozen_at']}"
+                                                         if state.get("frozen_at") else ""))
+    for s in state["subtasks"]:
+        needs = f" (needs {', '.join(map(str, s['needs']))})" if s.get("needs") else ""
+        print(f"  {s['n']:>2}. {s['owner']:<12}{s['status']:<10}{s['deliverable']}{needs}")
+
+
+def parse_needs(text):
+    if text is None:
+        return None
+    try:
+        return [int(n) for n in re.split(r"[,\s]+", text.strip()) if n]
+    except ValueError:
+        raise TeamError(f"--needs takes subtask numbers, e.g. 1,2 (got {text!r})") from None
+
+
+def cmd_cycle(args):
+    action = args.action or "show"
+    space, me = resolve_space(args.file, read_only=action == "show")
+    if not cycles_on(space.team):
+        raise TeamError("cycles are off for this team (`cycles = false` in team.toml)")
+    if action == "show":
+        print_cycle(space, active_cycle(space) or cycles.latest(space.root))
+        return
+    if action == "start":
+        refuse_members(space, me, "starting a cycle")
+        try:
+            state = cycles.start(space.root, " ".join(args.title))
+        except cycles.CycleError as exc:
+            raise TeamError(str(exc)) from exc
+        print(f"cycle {state['id']:03d} started: {cycle_rel_plan(space, state)}")
+        enter_phase(space, me, state)
+    elif action in ("advance", "close"):
+        refuse_members(space, me, f"`cycle {action}`")
+        state = active_cycle(space)
+        if state is None:
+            raise TeamError("no open cycle")
+        if action == "close" and state["phase"] != "retro":
+            raise TeamError(f"a cycle closes after its retro (it is in {state['phase']})")
+        todo = cycles.missing(space.root, state, member_roles(space))
+        if todo:
+            raise TeamError(f"cycle {state['id']:03d} cannot leave {state['phase']} yet: " + "; ".join(todo))
+        if state["phase"] in cycles.HUMAN_GATES:
+            raise TeamError(f"leaving {state['phase']} needs the human to approve "
+                            f"{cycles.HUMAN_GATES[state['phase']]}: {APPROVE_HOW}")
+        cycle_transition(space, me, state["id"])
+    elif action == "approve":
+        if me.get("agent"):
+            raise TeamError("only the human approves: " + APPROVE_HOW)
+        state = active_cycle(space)
+        if state is None:
+            raise TeamError("no open cycle")
+        route = os.environ.get("HORCHESTRA_APPROVE_ROUTE", "terminal")
+        pending = cycles.pending_amendment(state)
+        if pending:
+            def ok_amend(st):
+                cycles.pending_amendment(st)["approved"] = cycles.stamp()
+                cycles.log(st, f"amendment A{pending['n']} approved via {route}")
+            cycle_edit(space, ok_amend)
+            print(f"amendment A{pending['n']} approved")
+            tell_orchestrator(space, me, f"[horchestra] the human approved amendment A{pending['n']} of cycle "
+                                         f"{state['id']:03d}; change the subtasks with --amendment {pending['n']}.")
+            return
+        if state["phase"] not in cycles.HUMAN_GATES:
+            raise TeamError(f"nothing to approve: the {state['phase']} phase has no human gate")
+        todo = cycles.missing(space.root, state, member_roles(space))
+        if todo:
+            raise TeamError(f"not ready to approve {cycles.HUMAN_GATES[state['phase']]}: " + "; ".join(todo))
+
+        cycle_transition(space, me, state["id"], route=route)
+        print(f"approved {cycles.HUMAN_GATES[state['phase']]}")
+    elif action == "subtask":
+        refuse_members(space, me, "editing subtasks")
+        if args.owner and args.owner not in member_roles(space):
+            raise TeamError(f"{args.owner} is not a member (hire it first, or pick another owner)")
+        needs = parse_needs(args.needs)
+        if args.op == "add":
+            if not (args.owner and args.deliverable and args.check):
+                raise TeamError("`cycle subtask add` needs --owner, --deliverable and --check")
+            state, n = cycle_edit(space, lambda st: cycles.add_subtask(
+                st, args.owner, args.deliverable, args.check, needs or (), args.amendment))
+            print(f"subtask {n} added ({args.owner}, proposed)")
+        elif args.n is None:
+            raise TeamError(f"`cycle subtask {args.op}` needs the subtask number")
+        elif args.op == "edit":
+            cycle_edit(space, lambda st: cycles.edit_subtask(st, args.n, args.owner, args.deliverable,
+                                                             args.check, needs, args.amendment))
+            print(f"subtask {args.n} changed (back to proposed: its owner agrees again)")
+        else:
+            cycle_edit(space, lambda st: cycles.remove_subtask(st, args.n))
+            print(f"subtask {args.n} removed")
+    elif action == "propose":
+        refuse_members(space, me, "`cycle propose`")
+        state = active_cycle(space)
+        if state is None:
+            raise TeamError("no open cycle")
+        asked = []
+        for s in state["subtasks"]:
+            if s["status"] != "proposed":
+                continue
+            pane = space.pane(s["owner"])
+            if not pane or not pane.get("agent"):
+                print(f"subtask {s['n']}: {s['owner']} has no running agent; not asked")
+                continue
+            needs = f" It needs subtask(s) {', '.join(map(str, s['needs']))} first." if s.get("needs") else ""
+            prompt(pane["pane_id"], (
+                f"[horchestra] cycle {state['id']:03d} \"{state['title']}\", subtask {s['n']} is proposed for you. "
+                f"Deliverable: {s['deliverable']}. Acceptance check: {s['check']}.{needs} "
+                f"The plan is in {cycle_rel_plan(space, state)}. If you can deliver it and the check is one you "
+                f"can make pass, run `horchestra-team cycle agree {s['n']}`; otherwise "
+                f"`horchestra-team cycle counter {s['n']} \"<what to change and why>\"`. Do not start the work yet."))
+            asked.append(f"{s['n']} ({s['owner']})")
+        print("asked: " + (", ".join(asked) if asked else "nothing (no proposed subtasks)"))
+    elif action in ("agree", "counter"):
+        role = caller_role(space, me)
+        why = " ".join(args.why or [])
+        state, s = cycle_edit(space, lambda st: cycles.answer(st, args.n, role, action == "agree", why))
+        print(f"subtask {args.n}: {s['status']}")
+        note = (f"[horchestra] {role} agreed to subtask {args.n} of cycle {state['id']:03d}."
+                if action == "agree" else
+                f"[horchestra] {role} countered subtask {args.n} of cycle {state['id']:03d}: {s['counter']}. "
+                f"Settle it, then `horchestra-team cycle subtask edit {args.n} ...` and `cycle propose`.")
+        if action == "agree" and all(x["status"] == "agreed" for x in state["subtasks"]):
+            note += (" All subtasks are agreed: commit the plan, then ask the human to approve it ("
+                     + APPROVE_HOW + ").")
+        tell_orchestrator(space, me, note)
+    elif action in ("verify", "reopen"):
+        refuse_members(space, me, f"`cycle {action}`")
+        text = " ".join(args.text)
+        if not text:
+            raise TeamError(f"say {'what you checked' if action == 'verify' else 'why'}")
+        fn = cycles.verify if action == "verify" else cycles.reopen
+        state, _ = cycle_edit(space, lambda st: fn(st, args.n, text))
+        print(f"subtask {args.n} {'verified' if action == 'verify' else 'reopened'}")
+        if action == "reopen":
+            print(f"assign it again: `horchestra-team assign {cycles.subtask(state, args.n)['owner']} "
+                  f"--subtask {args.n} \"<what to fix>\"`")
+        elif all(x["status"] == "verified" for x in state["subtasks"]):
+            print("all subtasks verified: ask the human to accept the results (" + APPROVE_HOW + ")")
+    elif action == "amend":
+        refuse_members(space, me, "`cycle amend`")
+        state, n = cycle_edit(space, lambda st: cycles.amend(st, " ".join(args.text)))
+        print(f"amendment A{n} recorded; it needs the human's approval: {APPROVE_HOW}")
+
+
 # ---- tasks --------------------------------------------------------------
 
 
@@ -2472,7 +2777,29 @@ def cmd_assign(args):
     target = space.pane(role)
     if not target or not target.get("agent"):
         raise TeamError(f"{role} has no running agent (`horchestra-team sync` starts it)")
-    task = tasks.add(space.root, role, " ".join(args.text))
+    text, extra, cycle = " ".join(args.text or []), {}, None
+    if cycles_on(space.team):
+        cycle = active_cycle(space)
+    if getattr(args, "subtask", None) is not None:
+        if cycle is None:
+            raise TeamError("no open cycle: --subtask needs one")
+        try:
+            sub = cycles.ready_to_assign(cycle, args.subtask, role)
+        except cycles.CycleError as exc:
+            raise TeamError(str(exc)) from exc
+        text = (f"Cycle {cycle['id']:03d}, subtask {sub['n']}: {sub['deliverable']}. Acceptance check: "
+                f"{sub['check']}." + (f" {text}" if text else ""))
+        extra = {"cycle": cycle["id"], "subtask": sub["n"]}
+    elif cycle is not None and not getattr(args, "adhoc", False):
+        raise TeamError(f"cycle {cycle['id']:03d} is open ({cycle['phase']}): assign plan work with "
+                        "--subtask N, or small unplanned work with --adhoc (listed in the retro)")
+    if not text:
+        raise TeamError("say what the task is")
+    task = tasks.add(space.root, role, text, **extra)
+    if extra:
+        cycle_edit(space, lambda st: cycles.assigned(st, extra["subtask"], task["id"]))
+    elif cycle is not None:
+        cycle_edit(space, lambda st: st["adhoc"].append({"task": task["id"], "role": role, "text": text}))
     try:
         sent = prompt(target["pane_id"], task_prompt(task))
     except hc.HerdrError as exc:
@@ -2521,6 +2848,16 @@ def cmd_finish(args):
         raise TeamError(f"task #{task_id} belongs to {task['role']}")
     if task["state"] not in tasks.ACTIVE:
         raise TeamError(f"task #{task_id} is already {task['state']}")
+    evidence = " ".join((getattr(args, "evidence", None) or "").split())
+    if state == "done" and task.get("subtask"):
+        if not evidence:
+            raise TeamError(f"task #{task_id} is cycle work: add --evidence \"<files, test command and result>\"")
+        try:
+            with cycles.editing(space.root, task["cycle"]) as cycle:
+                cycles.finished(cycle, task["subtask"], evidence)
+        except cycles.CycleError as exc:
+            raise TeamError(str(exc)) from exc
+        text = f"{text} (evidence: {evidence})"
     task = tasks.close(space.root, task_id, state, text)
     owner = space.pane(task["role"])
     if role and role != ORCHESTRATOR and owner:
@@ -2856,12 +3193,46 @@ def main(argv=None):
 
     assign = sub.add_parser("assign", help="give a member a numbered task (orchestrator)")
     assign.add_argument("role")
-    assign.add_argument("text", nargs="+")
+    assign.add_argument("text", nargs="*")
+    plan_work = assign.add_mutually_exclusive_group()
+    plan_work.add_argument("--subtask", type=int, help="the open cycle's agreed subtask this task delivers")
+    plan_work.add_argument("--adhoc", action="store_true", help="small work outside the open cycle's plan")
     assign.set_defaults(func=cmd_assign)
     for name, what in (("done", "a one-line summary"), ("blocked", "why it cannot be finished")):
         finish = sub.add_parser(name, help=f"close your task as {name}: [ID] {what} (members)")
         finish.add_argument("text", nargs="+", help=f"[task id] {what}")
+        if name == "done":
+            finish.add_argument("--evidence", help="files, test command and result (required for cycle work)")
         finish.set_defaults(func=cmd_finish)
+    cycle_p = sub.add_parser("cycle", help="one macro task through align, plan, implement, verify, retro")
+    cycle_sub = cycle_p.add_subparsers(dest="action")
+    cycle_sub.add_parser("show", help="phase, gate and subtasks of the open (or last) cycle")
+    start_p = cycle_sub.add_parser("start", help="open a cycle (orchestrator or human)")
+    start_p.add_argument("title", nargs="+")
+    cycle_sub.add_parser("advance", help="leave the phase when its gate is met")
+    cycle_sub.add_parser("approve", help="the human approves the current gate or a pending amendment")
+    cycle_sub.add_parser("close", help="close the cycle after its retro")
+    cycle_sub.add_parser("propose", help="send each owner its proposed subtasks to agree or counter")
+    subtask_p = cycle_sub.add_parser("subtask", help="add, edit or remove a subtask (plan phase)")
+    subtask_p.add_argument("op", choices=("add", "edit", "rm"))
+    subtask_p.add_argument("n", nargs="?", type=int)
+    subtask_p.add_argument("--owner")
+    subtask_p.add_argument("--deliverable")
+    subtask_p.add_argument("--check", help="the acceptance check: how we know it is right")
+    subtask_p.add_argument("--needs", help="subtasks to finish first, e.g. 1,2")
+    subtask_p.add_argument("--amendment", type=int, help="the approved amendment allowing a change after the freeze")
+    for name, arg, what in (("agree", None, "agree to your subtask (its owner)"),
+                            ("counter", "why", "object to your subtask, saying what to change (its owner)"),
+                            ("verify", "text", "mark a done subtask verified, saying what you checked"),
+                            ("reopen", "text", "send a done subtask back, saying why")):
+        p = cycle_sub.add_parser(name, help=what)
+        p.add_argument("n", type=int)
+        if arg:
+            p.add_argument(arg, nargs="+")
+    amend_p = cycle_sub.add_parser("amend", help="record a change to the frozen plan (needs the human)")
+    amend_p.add_argument("text", nargs="+")
+    cycle_p.set_defaults(func=cmd_cycle, title=None, why=None, text=None, op=None, n=None, owner=None,
+                         deliverable=None, check=None, needs=None, amendment=None)
     cancel = sub.add_parser("cancel", help="cancel a task (orchestrator)")
     cancel.add_argument("id", type=int)
     cancel.add_argument("reason", nargs="*")

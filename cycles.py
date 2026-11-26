@@ -1,0 +1,440 @@
+"""Cycles: one macro task through align, plan, implement, verify and retro.
+
+State lives in `.orchestra/cycles/<NNN>.json` and is changed under a lock,
+like tasks.json. `docs/cycles/<NNN>-<slug>/plan.md` is rendered from it on
+every change; only its free-text sections (Goal, Decisions, Team, Retro) are
+written by agents, between markers that the renderer keeps.
+
+Pure state and files: no Herdr, no messaging. team.py runs the commands,
+checks who may call them, and tells the agents.
+"""
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+import time
+
+FOLDER = os.path.join(".orchestra", "cycles")
+DOCS = os.path.join("docs", "cycles")
+PHASES = ("align", "plan", "implement", "verify", "retro", "closed")
+# Phases whose gate needs the human: what they approve.
+HUMAN_GATES = {"align": "the alignment", "plan": "the plan (this freezes it)", "verify": "the results"}
+# The one skill each phase runs, and who runs it.
+SKILLS = {"align": ("grill-with-docs", "orchestrator, with the human"),
+          "plan": ("to-tickets", "orchestrator"),
+          "implement": ("tdd", "members"),
+          "verify": ("code-review", "orchestrator"),
+          "retro": ("retro", "orchestrator")}
+# Free-text sections: (key, heading, phase that fills it).
+SECTIONS = (("goal", "Goal", "align"), ("decisions", "Decisions", "align"),
+            ("team", "Team", "plan"), ("retro", "Retro", "retro"))
+SUBTASK_STATES = ("proposed", "countered", "agreed", "assigned", "done", "verified", "reopened")
+MARK = "<!-- horchestra:section {} -->"
+END = "<!-- /horchestra:section -->"
+SECTION_RE = re.compile(r"<!-- horchestra:section (\w+) -->\n?(.*?)<!-- /horchestra:section -->", re.S)
+COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+HINTS = {
+    "goal": "One paragraph: the question, and what counts as done.",
+    "decisions": "One line per decision from the grilling (D1, D2, ...), with links to ADRs.",
+    "team": "One line per role: role, where its profile comes from, why it is on this cycle.",
+    "retro": "What went wrong per subtask, its cause, and the fixes (project, factory, lessons).",
+}
+
+
+class CycleError(Exception):
+    pass
+
+
+def stamp(now=None):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if now is None else now))
+
+
+def slug(title):
+    words = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    return words[:40].rstrip("-") or "cycle"
+
+
+def _path(root, number):
+    return os.path.join(root, FOLDER, f"{number:03d}.json")
+
+
+def numbers(root):
+    try:
+        names = os.listdir(os.path.join(root, FOLDER))
+    except OSError:
+        return []
+    return sorted(int(n[:-5]) for n in names if re.fullmatch(r"\d{3,}\.json", n))
+
+
+def load(root, number):
+    try:
+        with open(_path(root, number)) as fh:
+            state = json.load(fh)
+    except FileNotFoundError:
+        raise CycleError(f"no cycle {number:03d}") from None
+    except (OSError, ValueError) as exc:
+        raise CycleError(f"cannot read cycle {number:03d}: {exc}") from exc
+    if not isinstance(state, dict) or state.get("phase") not in PHASES:
+        raise CycleError(f"{_path(root, number)} is not a Horchestra cycle file")
+    return state
+
+
+def active(root):
+    """The open cycle (phase before `closed`), or None."""
+    for number in reversed(numbers(root)):
+        state = load(root, number)
+        if state["phase"] != "closed":
+            return state
+    return None
+
+
+def latest(root):
+    found = numbers(root)
+    return load(root, found[-1]) if found else None
+
+
+def folder(root, state):
+    return os.path.join(root, DOCS, f"{state['id']:03d}-{state['slug']}")
+
+
+def plan_path(root, state):
+    return os.path.join(folder(root, state), "plan.md")
+
+
+@contextlib.contextmanager
+def editing(root, number):
+    """Lock, read the cycle, yield it for changes, write it and plan.md back."""
+    path = _path(root, number)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(os.path.join(os.path.dirname(path), ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            state = load(root, number)
+            yield state
+            _write(root, state)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _write(root, state):
+    path = _path(root, state["id"])
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as fh:
+        json.dump(state, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    os.replace(tmp, path)
+    write_plan(root, state)
+
+
+def log(state, event, now=None):
+    state.setdefault("log", []).append({"at": stamp(now), "event": event})
+
+
+def start(root, title, now=None):
+    title = " ".join(str(title).split())
+    if not title:
+        raise CycleError("a cycle needs a title")
+    os.makedirs(os.path.join(root, FOLDER), exist_ok=True)
+    with open(os.path.join(root, FOLDER, ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            current = active(root)
+            if current:
+                raise CycleError(f"cycle {current['id']:03d} \"{current['title']}\" is still open "
+                                 f"(phase {current['phase']}); close it first")
+            found = numbers(root)
+            state = {"id": (found[-1] + 1) if found else 1, "title": title, "slug": slug(title),
+                     "phase": "align", "started": stamp(now), "approvals": [], "subtasks": [],
+                     "amendments": [], "adhoc": [], "verification": [], "frozen_at": None}
+            log(state, "started", now)
+            _write(root, state)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    return state
+
+
+# ---- plan.md ----------------------------------------------------------------
+
+
+def read_sections(text):
+    return {key: body.strip("\n") for key, body in SECTION_RE.findall(text or "")}
+
+
+def filled(text):
+    """True when a section holds more than its hint comment and whitespace."""
+    return bool(COMMENT_RE.sub("", text or "").strip())
+
+
+def sections(root, state):
+    try:
+        with open(plan_path(root, state)) as fh:
+            return read_sections(fh.read())
+    except OSError:
+        return {}
+
+
+def _cell(text):
+    return " ".join(str(text or "").split()).replace("|", "\\|") or "-"
+
+
+def render(state, kept):
+    phase = state["phase"]
+    head = [f"# Cycle {state['id']:03d}: {state['title']}", ""]
+    info = [f"Phase: {phase}"]
+    if phase in SKILLS:
+        skill, who = SKILLS[phase]
+        info.append(f"Skill: {skill} ({who})")
+    if state.get("frozen_at"):
+        info.append(f"Frozen at: {state['frozen_at']}")
+    head += [" · ".join(info), "",
+             "<!-- Generated by Horchestra from .orchestra/cycles/"
+             f"{state['id']:03d}.json. Edit only inside the section markers; "
+             "change the rest with `horchestra-team cycle ...`. -->", ""]
+
+    def section(key, heading):
+        body = kept.get(key)
+        if body is None:
+            body = f"<!-- {HINTS[key]} -->"
+        return [f"## {heading}", MARK.format(key), body, END, ""]
+
+    out = head + section("goal", "Goal") + section("decisions", "Decisions") + section("team", "Team")
+    out += ["## Subtasks", ""]
+    if state["subtasks"]:
+        out += ["| # | Owner | Deliverable | Acceptance check | Needs | Status |",
+                "|---|---|---|---|---|---|"]
+        for s in state["subtasks"]:
+            needs = ", ".join(str(n) for n in s.get("needs") or []) or "-"
+            status = s["status"] + (f" (tasks {', '.join('#' + str(t) for t in s['tasks'])})"
+                                    if s.get("tasks") else "")
+            out.append(f"| {s['n']} | {_cell(s['owner'])} | {_cell(s['deliverable'])} | "
+                       f"{_cell(s['check'])} | {needs} | {status} |")
+        notes = [f"- {s['n']} countered by {s['owner']}: {s['counter']}"
+                 for s in state["subtasks"] if s["status"] == "countered" and s.get("counter")]
+        notes += [f"- {s['n']} evidence: {s['evidence']}" for s in state["subtasks"] if s.get("evidence")]
+        out += ([""] + notes) if notes else []
+    else:
+        out.append("None yet (`horchestra-team cycle subtask add`).")
+    out.append("")
+    out += ["## Amendments", ""]
+    out += [f"- A{a['n']} ({'approved ' + a['approved'] if a.get('approved') else 'awaiting approval'}): "
+            f"{a['text']}" for a in state["amendments"]] or ["None."]
+    out += ["", "## Verification log", ""]
+    out += [f"- {v['n']}: {v['text']} ({v['at']})" for v in state["verification"]] or ["Nothing verified yet."]
+    out += ["", "## Ad-hoc work", ""]
+    out += [f"- #{a['task']} {a['role']}: {a['text']}" for a in state["adhoc"]] or ["None."]
+    out += [""] + section("retro", "Retro")
+    out += ["## Approvals", ""]
+    out += [f"- {a['phase']}: {HUMAN_GATES.get(a['phase'], a['phase'])} approved {a['at']} "
+            f"via {a['route']}" for a in state["approvals"]] or ["None yet."]
+    out.append("")
+    return "\n".join(out)
+
+
+def write_plan(root, state):
+    path = plan_path(root, state)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    text = render(state, sections(root, state))
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+# ---- gates ------------------------------------------------------------------
+
+
+def approved(state, phase):
+    return any(a["phase"] == phase for a in state["approvals"])
+
+
+def pending_amendment(state):
+    return next((a for a in state["amendments"] if not a.get("approved")), None)
+
+
+def missing(root, state, members):
+    """What the current phase still lacks, apart from the human's approval."""
+    phase, kept, out = state["phase"], sections(root, state), []
+    for key, heading, owner_phase in SECTIONS:
+        if owner_phase == phase and not filled(kept.get(key)):
+            out.append(f"the {heading} section of plan.md is empty")
+    subs = state["subtasks"]
+    if phase == "plan":
+        if not subs:
+            out.append("no subtasks yet")
+        for s in subs:
+            if s["owner"] not in members:
+                out.append(f"subtask {s['n']}: owner {s['owner']} is not on the team")
+            if s["status"] != "agreed":
+                out.append(f"subtask {s['n']} is {s['status']}, not agreed by {s['owner']}")
+    elif phase == "implement":
+        out += [f"subtask {s['n']} is {s['status']}" for s in subs if s["status"] not in ("done", "verified")]
+    elif phase == "verify":
+        out += [f"subtask {s['n']} is {s['status']}, not verified" for s in subs if s["status"] != "verified"]
+    if phase in ("implement", "verify") and pending_amendment(state):
+        out.append(f"amendment A{pending_amendment(state)['n']} awaits the human's approval")
+    return out
+
+
+def next_phase(phase):
+    return PHASES[PHASES.index(phase) + 1]
+
+
+def gate_line(root, state, members):
+    """One line: what the phase needs before it can be left."""
+    phase = state["phase"]
+    if phase == "closed":
+        return "closed"
+    todo = missing(root, state, members)
+    if todo:
+        return f"needs: {'; '.join(todo)}"
+    if phase in HUMAN_GATES and not approved(state, phase):
+        return f"ready for the human to approve {HUMAN_GATES[phase]}"
+    return f"ready: `horchestra-team cycle advance` to {next_phase(phase)}"
+
+
+def set_phase(state, phase, now=None):
+    state["phase"] = phase
+    log(state, f"phase {phase}", now)
+
+
+# ---- subtasks ---------------------------------------------------------------
+
+
+def subtask(state, n):
+    found = next((s for s in state["subtasks"] if s["n"] == n), None)
+    if found is None:
+        raise CycleError(f"cycle {state['id']:03d} has no subtask {n}")
+    return found
+
+
+def _editable(state, amendment):
+    if state["phase"] == "plan":
+        return
+    if state["phase"] not in ("implement", "verify"):
+        raise CycleError(f"subtasks change in the plan phase (cycle is in {state['phase']})")
+    found = next((a for a in state["amendments"] if a["n"] == amendment), None) if amendment else None
+    if not found or not found.get("approved"):
+        raise CycleError("the plan is frozen: record the change with `horchestra-team cycle amend "
+                         "\"<what, why>\"`, have the human approve it, then pass --amendment N")
+
+
+def add_subtask(state, owner, deliverable, check, needs=(), amendment=None):
+    _editable(state, amendment)
+    if not deliverable.strip() or not check.strip():
+        raise CycleError("a subtask needs a deliverable and an acceptance check")
+    known = {s["n"] for s in state["subtasks"]}
+    for n in needs:
+        if n not in known:
+            raise CycleError(f"needs: no subtask {n}")
+    n = max(known | {0}) + 1
+    state["subtasks"].append({"n": n, "owner": owner, "deliverable": " ".join(deliverable.split()),
+                              "check": " ".join(check.split()), "needs": list(needs),
+                              "status": "proposed", "tasks": []})
+    return n
+
+
+def edit_subtask(state, n, owner=None, deliverable=None, check=None, needs=None, amendment=None):
+    _editable(state, amendment)
+    s = subtask(state, n)
+    if s["status"] in ("done", "verified"):
+        raise CycleError(f"subtask {n} is {s['status']}; add a new one instead")
+    for key, value in (("owner", owner), ("deliverable", deliverable), ("check", check)):
+        if value is not None:
+            s[key] = " ".join(value.split())
+    if needs is not None:
+        bad = [m for m in needs if m == n or m not in {x["n"] for x in state["subtasks"]}]
+        if bad:
+            raise CycleError(f"needs: no subtask {bad[0]}")
+        s["needs"] = list(needs)
+    if s["status"] in ("agreed", "countered") or state["phase"] == "plan":
+        s["status"] = "proposed"  # changed terms need the owner's agreement again
+        s.pop("counter", None)
+    return s
+
+
+def remove_subtask(state, n):
+    if state["phase"] != "plan":
+        raise CycleError("subtasks are removed in the plan phase; later, amend the plan")
+    subtask(state, n)
+    if any(n in (s.get("needs") or []) for s in state["subtasks"]):
+        raise CycleError(f"another subtask needs {n}; edit that one first")
+    state["subtasks"] = [s for s in state["subtasks"] if s["n"] != n]
+
+
+def answer(state, n, role, agree, why=""):
+    s = subtask(state, n)
+    if s["owner"].lower() != (role or "").lower():
+        raise CycleError(f"subtask {n} belongs to {s['owner']}; only it agrees or counters")
+    if s["status"] not in ("proposed", "countered", "agreed"):
+        raise CycleError(f"subtask {n} is already {s['status']}")
+    if agree:
+        s["status"] = "agreed"
+        s.pop("counter", None)
+    else:
+        if not why.strip():
+            raise CycleError("say why: `horchestra-team cycle counter N \"<why>\"`")
+        s["status"] = "countered"
+        s["counter"] = " ".join(why.split())
+    return s
+
+
+def ready_to_assign(state, n, role):
+    s = subtask(state, n)
+    if s["owner"].lower() != role.lower():
+        raise CycleError(f"subtask {n} belongs to {s['owner']}")
+    if state["phase"] == "implement" and s["status"] in ("agreed", "assigned", "reopened"):
+        pass
+    elif state["phase"] == "verify" and s["status"] == "reopened":
+        pass
+    else:
+        raise CycleError(f"subtask {n} is {s['status']} and the cycle is in {state['phase']}; "
+                         "work is assigned in implement, on agreed subtasks")
+    waiting = [m for m in s.get("needs") or [] if subtask(state, m)["status"] not in ("done", "verified")]
+    if waiting:
+        raise CycleError(f"subtask {n} needs {', '.join(str(m) for m in waiting)} done first")
+    return s
+
+
+def assigned(state, n, task_id):
+    s = subtask(state, n)
+    s["status"] = "assigned"
+    s.setdefault("tasks", []).append(task_id)
+
+
+def finished(state, n, evidence):
+    s = subtask(state, n)
+    s["status"] = "done"
+    s["evidence"] = " ".join(evidence.split())
+
+
+def verify(state, n, text, now=None):
+    if state["phase"] != "verify":
+        raise CycleError(f"subtasks are verified in the verify phase (cycle is in {state['phase']})")
+    s = subtask(state, n)
+    if s["status"] != "done":
+        raise CycleError(f"subtask {n} is {s['status']}; only done subtasks are verified")
+    s["status"] = "verified"
+    state["verification"].append({"n": n, "text": " ".join(text.split()), "at": stamp(now)})
+
+
+def reopen(state, n, why, now=None):
+    if state["phase"] != "verify":
+        raise CycleError(f"subtasks are reopened in the verify phase (cycle is in {state['phase']})")
+    s = subtask(state, n)
+    if s["status"] not in ("done", "verified"):
+        raise CycleError(f"subtask {n} is {s['status']}")
+    s["status"] = "reopened"
+    state["verification"].append({"n": n, "text": "REOPENED: " + " ".join(why.split()), "at": stamp(now)})
+
+
+def amend(state, text, now=None):
+    if state["phase"] not in ("implement", "verify"):
+        raise CycleError("amendments are for a frozen plan (implement or verify); "
+                         "before the freeze, edit the plan directly")
+    if pending_amendment(state):
+        raise CycleError(f"amendment A{pending_amendment(state)['n']} still awaits approval")
+    n = len(state["amendments"]) + 1
+    state["amendments"].append({"n": n, "text": " ".join(text.split()), "at": stamp(now)})
+    return n

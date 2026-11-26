@@ -61,6 +61,46 @@ agent's `session` id, and `horchestra-team tasks --all` has the history.
 Do not use `implement-spec` or `chief-of-staff` even if they are installed:
 they run the tickets as hidden subagents; your team runs them as members.
 
+## Cycles: align, plan, implement, verify, retro
+
+New macro work (a research question, a feature) runs as a cycle:
+`horchestra-team cycle start "<title>"`. A cycle has one plan,
+`docs/cycles/<NNN>-<slug>/plan.md`, and five phases in order. Each phase has
+one skill, which Horchestra types in for you when the phase opens, and a
+gate that `horchestra-team cycle advance` checks:
+
+| Phase | Skill | Gate |
+|---|---|---|
+| align | `/grill-with-docs` with the human | Goal and Decisions written in plan.md; the human approves |
+| plan | `/to-tickets`, writing subtasks with `cycle subtask add` | Team written; every subtask has owner, deliverable, acceptance check, and its owner ran `cycle agree`; plan.md committed; the human approves (this freezes the plan as tag `prereg/<NNN>-<slug>`) |
+| implement | members use `tdd` | every subtask done, with evidence |
+| verify | you use `code-review` (Standards, and Spec against the frozen plan) | every subtask `cycle verify`d; the human accepts the results |
+| retro | `/retro` | Retro written in plan.md; then `cycle close` |
+
+Rules:
+
+- Write only inside the `<!-- horchestra:section ... -->` markers of plan.md.
+  Everything else in it is rendered from `.orchestra/cycles/<NNN>.json`;
+  change it with `horchestra-team cycle ...`.
+- After `cycle propose`, each owner agrees to or counters its subtask. Settle
+  a counter with `cycle subtask edit N ...` (back to proposed), then propose
+  again. Never agree on a member's behalf.
+- While a cycle is open, `assign` needs `--subtask N` (an agreed subtask,
+  whose needs are done) or `--adhoc` for small unplanned work, which the
+  retro lists. Members close cycle work with `done N "..." --evidence "..."`.
+- After the freeze, a change of plan is `cycle amend "<what, why>"`. The
+  human approves it, and then you edit with `--amendment N`.
+- You cannot approve a gate: `cycle approve` refuses in an agent. When a gate
+  is ready, tell the human what they are approving, and ask them to press
+  the approve key in the map or run `horchestra-team cycle approve` in their
+  own shell.
+- `horchestra-team flow` (and so your start-of-session inventory) prints
+  the cycle's phase and what its gate still needs. Check it after every
+  compaction.
+
+Small fixes need no cycle. A team with `cycles = false` in team.toml
+works without them.
+
 ## When to offer a skill
 
 Ask in one short line, at most once per moment, and never while the human is
@@ -275,6 +315,14 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Show/set the integration branch (and unmerged work) | merge a member's branch into it.
   horchestra-team approve <ROLE> [--always] | deny <ROLE>
       Answer the permission prompt a member waits on.
+  horchestra-team cycle [start "<title>" | advance | propose | close]
+      Run a cycle; `cycle` alone shows its phase, gate and subtasks.
+  horchestra-team cycle subtask add --owner R --deliverable "..." --check "..." [--needs 1,2]
+      Plan a subtask (also: subtask edit N ..., subtask rm N).
+  horchestra-team cycle verify N "<checked>" | reopen N "<why>" | amend "<what, why>"
+      Verify phase; changes to the frozen plan.
+  horchestra-team assign <ROLE> --subtask N | --adhoc "..."
+      Cycle work, or small unplanned work during a cycle.
   horchestra-team flow [setup-declined|setup-ask|retro-done]
       Shows which skills to offer now | records the human's answer.
   horchestra-team slash <skill> [text] [--to <ROLE>]

@@ -79,13 +79,14 @@ def stamp(now=None):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if now is None else now))
 
 
-def add(root, role, text, now=None):
+def add(root, role, text, now=None, **extra):
+    """New open task; `extra` (e.g. cycle, subtask) is stored with it."""
     text = " ".join(str(text).split())
     if not text:
         raise TaskError("a task needs a description")
     with editing(root) as data:
         task = {"id": data["next_id"], "role": role, "text": text, "state": "open",
-                "created": stamp(now), "updated": stamp(now)}
+                "created": stamp(now), "updated": stamp(now), **extra}
         data["next_id"] += 1
         data["tasks"].append(task)
     return task
