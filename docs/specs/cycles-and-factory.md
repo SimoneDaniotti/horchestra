@@ -345,9 +345,11 @@ Each slice is a commit set with tests, and each is usable on its own.
    fired members' ids, and the `cleanupPeriodDays` warning. (Done: copies are
    taken at every phase change, not only at verify.)
 5. **Map: task flow**: task edges, the task list, details (look at
-   chief-of-staff-crew's flow board first).
+   chief-of-staff-crew's flow board first). (Done: assign/done already pulse
+   along the edges; TASKS section with `o`, open tasks in agent details.)
 6. **Map: cycle section**: the phase strip, the agent × phase grid, cell
-   details, approve with `a`, and the approve plugin action.
+   details, approve with `a`, and the approve plugin action. (Done: `c` moves
+   into subtasks, approval is `y y`, since `a` already moves in the map.)
 7. **Factory**: `factory init --from`, `hire --from factory`, pinning and
    upgrade, `ROLE.local.md`, per-member MCPs, and `CATALOG.md`. (Done:
    `hire --from-factory`; proposals are uncommitted edits the human accepts

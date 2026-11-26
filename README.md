@@ -112,6 +112,10 @@ to it. Press `?` in any map to see every key.
 | `v` | cycle views: auto → cards → graph → compact |
 | `i` | show or hide the details box (info) |
 | `t` | show or hide the activity plot |
+| `o` | move into the task list (`Esc` back); the details box shows the selected task |
+| `c` | move into the cycle's subtasks (`Esc` back); the details box shows the selected subtask |
+| `y` `y` | approve the cycle's gate when it waits for you (press twice) |
+| `b` | show or hide the tasks and cycle sections |
 | `[` `]` | activity plot: shorter / longer window (10m · 30m · 1h · 3h · 12h) |
 | `z` | zoom into the selected agent's session with [zoetrope](https://github.com/furkankly/zoetrope) |
 | `W` `A` `S` `D` (shift) | dock the maps (or the overview) at the top / left / bottom / right; remembered |
@@ -134,6 +138,16 @@ to it. Press `?` in any map to see every key.
   Report and message pulses run for about 6 seconds. Text the orchestrator
   types into a member with Herdr's own `agent prompt` shows only as the
   yellow working pulse.
+- Under the agents, **TASKS** lists open and blocked tasks first, then the
+  last few closed ones, each with its owner, age and subtask. The details box
+  of a selected agent also lists its open tasks. Assigning a task pulses down
+  the edge to the member, and `done`/`blocked` pulse back up.
+- **CYCLE** shows the open (or last) cycle: a phase strip (`● done ─ ◉ now ─
+  ○ to come`), what the gate still needs, and an agent × phase grid of who
+  holds which subtask in which state: `?` proposed, `!` countered, `✓`
+  agreed or verified, `·` waiting, `●` working, `↺` reopened, `◌` awaiting
+  review. When the gate waits for you, it turns red and `y y` approves. So
+  does Herdr's *Approve this space's cycle gate* action from any pane.
 - The **activity plot** under the map has one line per agent (one per space
   in the overview): how busy it was over the last 30 minutes. For Claude and
   Codex agents it comes from their own session transcripts (Herdr reports

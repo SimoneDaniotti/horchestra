@@ -27,6 +27,11 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- Map: a TASKS section (open first, then recent; `o` to move in) and a
+  CYCLE section (phase strip, gate, agent × phase grid; `c` to move into
+  subtasks) under the agents, with details for the selected item. `y y`
+  approves a gate that waits for the human, as does the new Herdr action
+  *Approve this space's cycle gate*.
 - The factory (`factory init/show/catalog/add/accept/reject/upgrade`): a home
   git repo of roles (ROLE.md + role.toml card), skills, MCPs and a track
   record. `hire --from-factory` copies a role with its version and agreement;
