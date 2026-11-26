@@ -29,7 +29,7 @@ class CycleStateTest(unittest.TestCase):
         self.root = self.tmp.name
 
     def test_start_renders_plan_and_refuses_a_second_open_cycle(self):
-        state = cycles.start(self.root, "C9 firm-size heterogeneity!")
+        state = cycles.start(self.root, "C9 firm-size heterogeneity!", size="full")
         self.assertEqual((state["id"], state["slug"], state["phase"]), (1, "c9-firm-size-heterogeneity", "align"))
         path = cycles.plan_path(self.root, state)
         self.assertTrue(path.endswith(os.path.join("docs", "cycles", "001-c9-firm-size-heterogeneity", "plan.md")))
@@ -118,10 +118,10 @@ class CycleJourneyTest(JourneyCase):
         return err
 
     def test_a_full_cycle_is_enforced_from_align_to_close(self):
-        out = self.ok("cycle", "start", "c9 firm size", pane=self.human)
-        self.assertIn("cycle 001 started", out)
+        out = self.ok("cycle", "start", "c9 firm size", "--size", "full", pane=self.human)
+        self.assertIn("cycle 001 (full) started", out)
         self.assertTrue(self.orch_prompts("/grill-with-docs cycle 001: c9 firm size"))
-        self.assertIn("cycle 001 \"c9 firm size\": phase align", self.ok("flow"))
+        self.assertIn("cycle 001 \"c9 firm size\" (full): phase align", self.ok("flow"))
 
         # Align: gate needs the sections, then the human.
         self.assertIn("Goal section of plan.md is empty", self.refused("cycle", "advance"))
@@ -162,9 +162,7 @@ class CycleJourneyTest(JourneyCase):
         self.assertIn("--evidence", self.refused("done", str(task["id"]), "rows done", pane=self.econ))
         self.ok("done", str(task["id"]), "rows done", "--evidence", "outputs/c9.csv; pytest 3 passed",
                 pane=self.econ)
-        self.assertEqual(cycles.subtask(self.cyc(), 1)["status"], "done")
-        self.ok("cycle", "advance")
-        self.assertEqual(self.cyc()["phase"], "verify")
+        self.assertEqual(self.cyc()["phase"], "verify")  # the last done subtask moves it on
 
         # Verify: reopen, redo, verify, the human accepts.
         self.ok("cycle", "reopen", "1", "codebook bins off by one")
@@ -203,6 +201,40 @@ class CycleJourneyTest(JourneyCase):
         with open(team.orchestrator_settings(team.resolve_space()[0], self.team_data())[1]) as fh:
             self.assertIs(json.load(fh)["promptSuggestionEnabled"], False)
 
+    def test_a_light_cycle_needs_one_approval_and_a_passing_check(self):
+        self.ok("cycle", "start", "q-values", pane=self.human)
+        self.assertEqual((self.cyc()["size"], self.cyc()["phase"]), ("light", "plan"))
+        self.assertTrue(self.orch_prompts("/grill-with-docs cycle 001 (light)"))
+        check = "python3 -c \"import pathlib,sys; sys.exit(0 if pathlib.Path('ok.txt').exists() else 3)\""
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "ok.txt",
+                "--check", "ok.txt exists", "--check-cmd", check)
+        self.ok("cycle", "agree", "1", pane=self.econ)
+        fill(self.project, self.cyc(), team="econ")
+        self.assertIn("Goal section of plan.md is empty", self.refused("cycle", "approve", pane=self.human))
+        fill(self.project, self.cyc(), goal="g", decisions="d")
+        self.ok("cycle", "approve", pane=self.human)  # the only approval
+        self.ok("assign", "econ", "--subtask", "1")
+        task = tasks.load(self.project)["tasks"][-1]["id"]
+        err = self.refused("done", str(task), "wrote it", pane=self.econ)
+        self.assertIn("not done: the acceptance check fails", err)
+        self.assertIn("exit 3", err)
+        self.assertEqual(self.cyc()["phase"], "implement")
+        with open(os.path.join(self.project, "ok.txt"), "w") as fh:
+            fh.write("ok")
+        self.ok("done", str(task), "wrote it", pane=self.econ)  # no --evidence: the check is the evidence
+        self.assertIn("check passed", cycles.subtask(self.cyc(), 1)["evidence"])
+        self.assertEqual(self.cyc()["phase"], "verify")
+        os.remove(os.path.join(self.project, "ok.txt"))
+        self.assertIn("check command fails", self.refused("cycle", "verify", "1", "looks fine"))
+        with open(os.path.join(self.project, "ok.txt"), "w") as fh:
+            fh.write("ok")
+        self.ok("cycle", "verify", "1", "Spec ok")
+        self.assertEqual(self.cyc()["phase"], "retro")  # no results approval in a light cycle
+        self.assertTrue(self.orch_prompts("/retro cycle 001"))
+        self.assertEqual([a["phase"] for a in self.cyc()["approvals"]], ["plan"])
+        with open(cycles.plan_path(self.project, self.cyc())) as fh:
+            self.assertIn("Size: light", fh.read())
+
     def test_members_cannot_steer_the_cycle(self):
         self.assertIn("not a member", self.refused("cycle", "start", "x", pane=self.econ))
         self.ok("cycle", "start", "x")
@@ -224,7 +256,7 @@ class CycleJourneyTest(JourneyCase):
         git = lambda *a: subprocess.run(["git", "-C", self.project, *a], env=env, check=True,  # noqa: E731
                                         capture_output=True)
         git("init", "-q")
-        self.ok("cycle", "start", "c9", pane=self.human)
+        self.ok("cycle", "start", "c9", "--size", "full", pane=self.human)
         fill(self.project, self.cyc(), goal="g", decisions="d")
         self.ok("cycle", "approve", pane=self.human)
         self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")

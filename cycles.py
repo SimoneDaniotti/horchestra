@@ -21,6 +21,13 @@ DOCS = os.path.join("docs", "cycles")
 PHASES = ("align", "plan", "implement", "verify", "retro", "closed")
 # Phases whose gate needs the human: what they approve.
 HUMAN_GATES = {"align": "the alignment", "plan": "the plan (this freezes it)", "verify": "the results"}
+# A light cycle (the default) merges align into plan and needs one approval,
+# the plan; implement and verify then run on their own. A full cycle has all
+# three approvals, for results the human will defend.
+SIZES = ("light", "full")
+LIGHT_GATES = ("plan",)
+CHECK_TIMEOUT = 900  # seconds an acceptance check command may run
+CHECK_TAIL = 15  # output lines kept from a check run
 # The one skill each phase runs, and who runs it.
 SKILLS = {"align": ("grill-with-docs", "orchestrator, with the human"),
           "plan": ("to-tickets", "orchestrator"),
@@ -132,10 +139,31 @@ def log(state, event, now=None):
     state.setdefault("log", []).append({"at": stamp(now), "event": event})
 
 
-def start(root, title, now=None):
+def size(state):
+    return state.get("size", "full")
+
+
+def human_gate(state, phase=None):
+    """What the human approves to leave `phase` (default: the current one), or None."""
+    phase = phase or state["phase"]
+    if size(state) == "light" and phase not in LIGHT_GATES:
+        return None
+    return HUMAN_GATES.get(phase)
+
+
+def skill(state):
+    """(skill, who) for the current phase."""
+    if size(state) == "light" and state["phase"] == "plan":
+        return "grill-with-docs, then subtasks in to-tickets form", "orchestrator, with the human"
+    return SKILLS.get(state["phase"], ("-", "-"))
+
+
+def start(root, title, now=None, size="light"):
     title = " ".join(str(title).split())
     if not title:
         raise CycleError("a cycle needs a title")
+    if size not in SIZES:
+        raise CycleError(f"size must be one of {', '.join(SIZES)}")
     os.makedirs(os.path.join(root, FOLDER), exist_ok=True)
     with open(os.path.join(root, FOLDER, ".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -146,9 +174,10 @@ def start(root, title, now=None):
                                  f"(phase {current['phase']}); close it first")
             found = numbers(root)
             state = {"id": (found[-1] + 1) if found else 1, "title": title, "slug": slug(title),
-                     "phase": "align", "started": stamp(now), "approvals": [], "subtasks": [],
+                     "size": size, "phase": "align" if size == "full" else "plan",
+                     "started": stamp(now), "approvals": [], "subtasks": [],
                      "amendments": [], "adhoc": [], "verification": [], "frozen_at": None}
-            log(state, "started", now)
+            log(state, f"started ({size})", now)
             _write(root, state)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
@@ -182,10 +211,10 @@ def _cell(text):
 def render(state, kept):
     phase = state["phase"]
     head = [f"# Cycle {state['id']:03d}: {state['title']}", ""]
-    info = [f"Phase: {phase}"]
+    info = [f"Size: {size(state)}", f"Phase: {phase}"]
     if phase in SKILLS:
-        skill, who = SKILLS[phase]
-        info.append(f"Skill: {skill} ({who})")
+        name, who = skill(state)
+        info.append(f"Skill: {name} ({who})")
     if state.get("frozen_at"):
         info.append(f"Frozen at: {state['frozen_at']}")
     head += [" · ".join(info), "",
@@ -212,6 +241,7 @@ def render(state, kept):
                        f"{_cell(s['check'])} | {needs} | {status} |")
         notes = [f"- {s['n']} countered by {s['owner']}: {s['counter']}"
                  for s in state["subtasks"] if s["status"] == "countered" and s.get("counter")]
+        notes += [f"- {s['n']} check command: `{s['check_cmd']}`" for s in state["subtasks"] if s.get("check_cmd")]
         notes += [f"- {s['n']} evidence: {s['evidence']}" for s in state["subtasks"] if s.get("evidence")]
         out += ([""] + notes) if notes else []
     else:
@@ -256,8 +286,9 @@ def pending_amendment(state):
 def missing(root, state, members):
     """What the current phase still lacks, apart from the human's approval."""
     phase, kept, out = state["phase"], sections(root, state), []
+    merged = size(state) == "light" and phase == "plan"  # align happens inside plan
     for key, heading, owner_phase in SECTIONS:
-        if owner_phase == phase and not filled(kept.get(key)):
+        if (owner_phase == phase or (merged and owner_phase == "align")) and not filled(kept.get(key)):
             out.append(f"the {heading} section of plan.md is empty")
     subs = state["subtasks"]
     if phase == "plan":
@@ -289,8 +320,8 @@ def gate_line(root, state, members):
     todo = missing(root, state, members)
     if todo:
         return f"needs: {'; '.join(todo)}"
-    if phase in HUMAN_GATES and not approved(state, phase):
-        return f"ready for the human to approve {HUMAN_GATES[phase]}"
+    if human_gate(state) and not approved(state, phase):
+        return f"ready for the human to approve {human_gate(state)}"
     return f"ready: `horchestra-team cycle advance` to {next_phase(phase)}"
 
 
@@ -320,7 +351,7 @@ def _editable(state, amendment):
                          "\"<what, why>\"`, have the human approve it, then pass --amendment N")
 
 
-def add_subtask(state, owner, deliverable, check, needs=(), amendment=None):
+def add_subtask(state, owner, deliverable, check, needs=(), amendment=None, check_cmd=None):
     _editable(state, amendment)
     if not deliverable.strip() or not check.strip():
         raise CycleError("a subtask needs a deliverable and an acceptance check")
@@ -332,14 +363,22 @@ def add_subtask(state, owner, deliverable, check, needs=(), amendment=None):
     state["subtasks"].append({"n": n, "owner": owner, "deliverable": " ".join(deliverable.split()),
                               "check": " ".join(check.split()), "needs": list(needs),
                               "status": "proposed", "tasks": []})
+    if check_cmd and check_cmd.strip():
+        state["subtasks"][-1]["check_cmd"] = check_cmd.strip()
     return n
 
 
-def edit_subtask(state, n, owner=None, deliverable=None, check=None, needs=None, amendment=None):
+def edit_subtask(state, n, owner=None, deliverable=None, check=None, needs=None, amendment=None,
+                 check_cmd=None):
     _editable(state, amendment)
     s = subtask(state, n)
     if s["status"] in ("done", "verified"):
         raise CycleError(f"subtask {n} is {s['status']}; add a new one instead")
+    if check_cmd is not None:
+        if check_cmd.strip():
+            s["check_cmd"] = check_cmd.strip()
+        else:
+            s.pop("check_cmd", None)
     for key, value in (("owner", owner), ("deliverable", deliverable), ("check", check)):
         if value is not None:
             s[key] = " ".join(value.split())
@@ -407,6 +446,27 @@ def finished(state, n, evidence):
     s = subtask(state, n)
     s["status"] = "done"
     s["evidence"] = " ".join(evidence.split())
+
+
+def run_check(command, cwd, timeout=CHECK_TIMEOUT):
+    """Run an acceptance check command; (passed, last lines of output)."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return False, f"timed out after {timeout}s"
+    except OSError as exc:
+        return False, str(exc)
+    lines = (proc.stdout + proc.stderr).strip().splitlines()
+    tail = "\n".join(lines[-CHECK_TAIL:])
+    return proc.returncode == 0, f"exit {proc.returncode}" + (f"\n{tail}" if tail else "")
+
+
+def auto_next(state):
+    """True when the phase can be left without anyone: gate met, no human approval."""
+    return state["phase"] in ("implement", "verify") and not human_gate(state)
 
 
 def verify(state, n, text, now=None):

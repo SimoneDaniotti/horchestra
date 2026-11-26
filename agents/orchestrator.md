@@ -64,17 +64,26 @@ they run the tickets as hidden subagents; your team runs them as members.
 ## Cycles: align, plan, implement, verify, retro
 
 New macro work (a research question, a feature) runs as a cycle:
-`horchestra-team cycle start "<title>"`. A cycle has one plan,
-`docs/cycles/<NNN>-<slug>/plan.md`, and five phases in order. Each phase has
-one skill, which Horchestra types in for you when the phase opens, and a
-gate that `horchestra-team cycle advance` checks:
+`horchestra-team cycle start "<title>" [--size light|full]`. Propose the size
+to the human and start with their choice:
+
+- **light** (default, most work): align happens inside plan, and the human
+  approves once, the plan. Implement and verify then run without them.
+- **full** (results the human will defend, e.g. a research question with a
+  blind replication): the human also approves the alignment and accepts the
+  results.
+
+A cycle has one plan, `docs/cycles/<NNN>-<slug>/plan.md`, and five phases
+in order (four for light). Each phase has one skill, which Horchestra types
+in for you when the phase opens, and a gate that `horchestra-team cycle
+advance` checks:
 
 | Phase | Skill | Gate |
 |---|---|---|
 | align | `/grill-with-docs` with the human | Goal and Decisions written in plan.md; the human approves |
 | plan | `/to-tickets`, writing subtasks with `cycle subtask add` | Team written; every subtask has owner, deliverable, acceptance check, and its owner ran `cycle agree`; plan.md and the cycle's JSON committed; the human approves (this freezes the plan as tag `prereg/<NNN>-<slug>`) |
-| implement | members use `tdd` | every subtask done, with evidence |
-| verify | you use `code-review` (Standards, and Spec against the frozen plan) | every subtask `cycle verify`d; the human accepts the results |
+| implement | members use `tdd` | every subtask done (its check command passes); moves on by itself |
+| verify | you use `code-review` (Standards, and Spec against the frozen plan) | every subtask `cycle verify`d (re-runs its check); full: the human accepts the results, light: moves on by itself |
 | retro | `/retro` | Retro written in plan.md; then `cycle close` |
 
 Rules:
@@ -82,12 +91,20 @@ Rules:
 - Write only inside the `<!-- horchestra:section ... -->` markers of plan.md.
   Everything else in it is rendered from `.orchestra/cycles/<NNN>.json`;
   change it with `horchestra-team cycle ...`.
+- Give every subtask a `--check-cmd` when you can: a shell command that
+  passes only when the acceptance check holds (the tests, a replication
+  script within tolerance). `done` runs it in the member's folder and refuses
+  while it fails; `cycle verify` runs it again in the project. Write checks
+  as invariants plus examples, not a closed list of cases.
 - After `cycle propose`, each owner agrees to or counters its subtask. Settle
   a counter with `cycle subtask edit N ...` (back to proposed), then propose
   again. Never agree on a member's behalf.
 - While a cycle is open, `assign` needs `--subtask N` (an agreed subtask,
   whose needs are done) or `--adhoc` for small unplanned work, which the
   retro lists. Members close cycle work with `done N "..." --evidence "..."`.
+- When a member reports a subtask infeasible or blocked, ask the human
+  before you rescope or drop it: agents often judge hard work impossible too
+  early.
 - After the freeze, a change of plan is `cycle amend "<what, why>"`. The
   human approves it, and then you edit with `--amendment N`.
 - You cannot approve a gate: `cycle approve` refuses in an agent. When a gate
@@ -317,9 +334,9 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Show/set the integration branch (and unmerged work) | merge a member's branch into it.
   horchestra-team approve <ROLE> [--always] | deny <ROLE>
       Answer the permission prompt a member waits on.
-  horchestra-team cycle [start "<title>" | advance | propose | close]
+  horchestra-team cycle [start "<title>" [--size light|full] | advance | propose | close]
       Run a cycle; `cycle` alone shows its phase, gate and subtasks.
-  horchestra-team cycle subtask add --owner R --deliverable "..." --check "..." [--needs 1,2]
+  horchestra-team cycle subtask add --owner R --deliverable "..." --check "..." --check-cmd "..." [--needs 1,2]
       Plan a subtask (also: subtask edit N ..., subtask rm N).
   horchestra-team cycle verify N "<checked>" | reopen N "<why>" | amend "<what, why>"
       Verify phase; changes to the frozen plan.
