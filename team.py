@@ -2847,6 +2847,9 @@ def cmd_assign(args):
             sub = cycles.ready_to_assign(cycle, args.subtask, role)
         except cycles.CycleError as exc:
             raise TeamError(str(exc)) from exc
+        if sub["status"] == "reopened" and not text:
+            raise TeamError(f"subtask {sub['n']} was reopened: say what to fix, "
+                            f"`horchestra-team assign {role} --subtask {sub['n']} \"<the fixes>\"`")
         text = (f"Cycle {cycle['id']:03d}, subtask {sub['n']}: {sub['deliverable']}. Acceptance check: "
                 f"{sub['check']}." + (f" {text}" if text else ""))
         extra = {"cycle": cycle["id"], "subtask": sub["n"]}
