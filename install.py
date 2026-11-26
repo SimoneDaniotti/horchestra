@@ -7,8 +7,10 @@ outside the plugin directory, and `teardown` removes exactly that:
 - `horchestra-team` and `horchestra-tag` symlinks in ~/.local/bin (and, only
   where a pre-0.1 install linked them, the deprecated `agentmap-*` aliases)
 - the `orchestrator` Claude Code session agent in ~/.claude/agents
-- `prefix+m` (maps in this space) and `prefix+shift+m` (all-spaces
-  overview), in a marked block of Herdr's config.toml (only keys that are free)
+- `prefix+m` (maps in this space), `prefix+shift+m` (all-spaces overview),
+  `prefix+a` (approve the cycle gate) and, when herdr-file-viewer is
+  installed, `prefix+f` / `prefix+shift+f` (open it), in a marked block of
+  Herdr's config.toml (only keys that are free)
 
 It never overwrites files it did not create, and only suggests (never
 writes) personal settings such as notifications.
@@ -38,6 +40,14 @@ AGENTS_DIR = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expandu
 BINDINGS = [
     ("prefix+m", "horchestra.toggle", "toggle agent maps", ("agent-map.toggle",)),
     ("prefix+shift+m", "horchestra.overview", "all-spaces agent map", ()),
+    ("prefix+a", "horchestra.approve-cycle", "approve this space's cycle gate", ()),
+]
+# Bound only when the herdr-file-viewer plugin is installed: Horchestra opens
+# it to show diffs (`horchestra-team view`).
+VIEWER_PLUGIN = "herdr-file-viewer"
+VIEWER_BINDINGS = [
+    ("prefix+f", "herdr-file-viewer.open-file-viewer", "open file viewer in split", ()),
+    ("prefix+shift+f", "herdr-file-viewer.open-file-viewer-tab", "open file viewer in tab", ()),
 ]
 BLOCK_START = "# >>> horchestra (managed by horchestra.setup; remove with horchestra.teardown)"
 BLOCK_END = "# <<< horchestra"
@@ -200,7 +210,15 @@ def command_bound(text, commands):
     return any(re.fullmatch(pattern, l) for l in active_lines(text))
 
 
-def add_block(text):
+def viewer_installed():
+    try:
+        out = subprocess.run([HERDR, "plugin", "list"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return f"({VIEWER_PLUGIN})" in out
+
+
+def add_block(text, bindings=None):
     """Return (new_text, message). Pure, for tests.
 
     Rebuilds the managed block from scratch, skipping any binding whose key
@@ -208,7 +226,7 @@ def add_block(text):
     """
     base = strip_block(text)
     chosen, notes = [], []
-    for key, command, description, legacy in BINDINGS:
+    for key, command, description, legacy in bindings or BINDINGS:
         if command_bound(base, (command,) + legacy):
             notes.append(f"ok       {command} is already bound in your config")
         elif key_in_use(base, key):
@@ -230,7 +248,7 @@ def add_block(text):
 def install_binding(report):
     path = config_path()
     text = read(path)
-    new, message = add_block(text)
+    new, message = add_block(text, BINDINGS + (VIEWER_BINDINGS if viewer_installed() else []))
     if new != text:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if not write_config(path, text, new, report):

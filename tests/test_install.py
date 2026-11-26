@@ -29,8 +29,17 @@ class BlockTest(unittest.TestCase):
             new, _ = install.add_block(bound)
             self.assertNotIn('key = "prefix+m"', new)
             self.assertIn('key = "prefix+shift+m"', new)
-        everything = taken + '[[keys.command]]\nkey = "prefix+shift+m"\ncommand = "y"\n'
+        everything = taken + ('[[keys.command]]\nkey = "prefix+shift+m"\ncommand = "y"\n'
+                              '[[keys.command]]\nkey = "prefix+a"\ncommand = "z"\n')
         self.assertEqual(install.add_block(everything)[0], everything)
+
+    def test_approve_key_always_viewer_keys_only_when_asked(self):
+        new, _ = install.add_block(CONFIG)
+        self.assertIn('command = "horchestra.approve-cycle"', new)
+        self.assertNotIn("herdr-file-viewer", new)
+        new, _ = install.add_block(CONFIG, install.BINDINGS + install.VIEWER_BINDINGS)
+        self.assertIn('key = "prefix+f"', new)
+        self.assertIn('command = "herdr-file-viewer.open-file-viewer-tab"', new)
 
     def test_commented_key_does_not_count(self):
         self.assertFalse(install.key_in_use('# key = "prefix+m"\n', "prefix+m"))
