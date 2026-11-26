@@ -197,6 +197,13 @@ def load(team_root, team, member, user_skills_dir=None, extra_skills=()):
         if os.path.isfile(role_md):
             with open(role_md) as fh:
                 text = fh.read().strip()
+        local_md = os.path.join(folder, "ROLE.local.md")
+        if os.path.isfile(local_md):
+            # A factory role's project facts: kept apart so the factory stays general.
+            with open(local_md) as fh:
+                local = fh.read().strip()
+            if local:
+                text = ((text or "") + "\n\n## In this project\n\n" + local).strip()
         own = skills_in(folder)
     deny = _strings(team.get("deny_skills"), "deny_skills") + _strings(member.get("deny_skills"), "deny_skills")
     uses = _strings(member.get("uses_skills"), "uses_skills")
@@ -401,20 +408,27 @@ def _remove_legacy_agent(agents_dir, slug):
 MEMBER_ALLOW = ("Bash(git add:*)", "Bash(git commit:*)")
 
 
-def settings_for(profile, plugins=None, guard=None):
+def settings_for(profile, plugins=None, guard=None, writes=None):
     """Per-session settings for a Claude member.
 
     `plugins` ({"name@marketplace": bool}) switches Claude Code plugins on or
     off for this session only, whatever the human's own settings say.
-    `guard` is a PreToolUse command run before each Bash call (guard.py).
+    `guard` is a PreToolUse command run before each Bash call (guard.py);
+    `writes` one run before each file edit (writes_guard.py).
     """
     # Suggestions off: an Enter on an empty-looking box would send Claude's
     # guessed next prompt as if the human typed it. Members commit their own
     # work (the git guard still blocks pushes and destructive commands).
     settings = {"promptSuggestionEnabled": False,
                 "permissions": {"allow": list(MEMBER_ALLOW)}}
+    pre = []
     if guard:
-        settings["hooks"] = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": guard}]}]}
+        pre.append({"matcher": "Bash", "hooks": [{"type": "command", "command": guard}]})
+    if writes:
+        pre.append({"matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [{"type": "command", "command": writes}]})
+    if pre:
+        settings["hooks"] = {"PreToolUse": pre}
     if profile.folder:
         # Load CLAUDE.md / rules from the --add-dir profile folder too.
         settings["env"] = {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}
@@ -425,8 +439,8 @@ def settings_for(profile, plugins=None, guard=None):
     return settings
 
 
-def write_settings(state_dir, key, profile, plugins=None, guard=None):
-    settings = settings_for(profile, plugins, guard)
+def write_settings(state_dir, key, profile, plugins=None, guard=None, writes=None):
+    settings = settings_for(profile, plugins, guard, writes)
     if settings is None:
         return None
     return write_settings_file(state_dir, key, settings)
@@ -441,15 +455,17 @@ def write_settings_file(state_dir, key, settings):
 
 
 def claude_args(team_root, state_dir, key, profile, team_context, plugins=None, extra_dirs=(),
-                guard=None, agent_root=None):
+                guard=None, agent_root=None, writes=None, mcp_config=None):
     """Launch args for a Claude member (before any user `args`).
 
     `extra_dirs` are more --add-dir folders (the skills kit). `agent_root` is
     where the session agent file goes when the member runs in its own git
     worktree (Claude looks for agents in its checkout), else `team_root`.
     """
-    args = ["--agent", write_agent_file(agent_root or team_root, profile, team_context)]
-    settings = write_settings(state_dir, key, profile, plugins, guard)
+    # --mcp-config is variadic: the next flag (--agent) ends its list.
+    args = ["--mcp-config", mcp_config] if mcp_config else []
+    args += ["--agent", write_agent_file(agent_root or team_root, profile, team_context)]
+    settings = write_settings(state_dir, key, profile, plugins, guard, writes)
     if settings:
         args += ["--settings", settings]
     dirs = ([profile.folder] if profile.folder else []) + list(extra_dirs)

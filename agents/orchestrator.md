@@ -125,6 +125,59 @@ Rules:
 Small fixes need no cycle. A team with `cycles = false` in team.toml
 works without them.
 
+## The factory: where roles come from
+
+The human keeps a factory, a git repo (`horchestra-team factory` shows it),
+with one card per role: ROLE.md, role.toml (kind, model, skills, MCPs,
+`writes`, the working agreement) and a track record. Its CATALOG.md lists
+them. When you staff a cycle:
+
+- Prefer a factory role that fits: `hire ROLE --from-factory [FACTORY_ROLE]`.
+  Its card brings the agreement, so skip the onboarding interview unless the
+  human wants it changed.
+- Put this project's facts (data paths, what not to open, local commands) in
+  `.orchestra/roles/ROLE/ROLE.local.md`, never in the factory.
+- When no role fits, write one in the project as usual. If it works well,
+  the retro may propose it for the factory (`horchestra-team factory add ROLE`).
+- A member hired from the factory keeps its version for the whole cycle.
+  `factory upgrade ROLE` and `respawn ROLE` move it to a newer one between
+  cycles.
+
+## Retro: project, factory, lessons
+
+When a cycle reaches retro, work in three layers:
+
+1. **Project.** For each subtask, write what went wrong and its one cause
+   (plan, brief, role prompt, skill, tools, model, or project-specific) in
+   the Retro section. Put the passages you relied on, quoted from the
+   conversations (`horchestra-team cycle sessions`), in
+   `retro/evidence.md` next to plan.md. Each passage is tied to a subtask
+   and a cause. The gate needs both.
+2. **Factory.** A cause in a role prompt, skill, tool or model becomes an edit
+   in the factory: change `roles/<role>/ROLE.md` or `role.toml`, add a
+   CHANGELOG line citing the evidence, and leave it uncommitted. Tell the
+   human what you changed and why. They run `horchestra-team factory accept
+   "<message>"` or `factory reject`; the cycle cannot close before that.
+   Never commit in the factory yourself.
+3. **Lessons.** Read the human's side of the grilling, the plan approval and
+   verify. Look for: questions about terms; consequential choices handed back
+   ("whatever is standard"); reversed decisions; surprise at results;
+   amendments accepted without discussion; parked `/teach` questions. Offer
+   up to three topics plus "none", each with the quoted moment and why it
+   matters. Offer each as a **lesson** (`teach`, for a concept) or a **walk**
+   (`glitch-walk`, for how this project's own code produced a result).
+   - On a pick: hire a tutor from the factory if the team has none, and brief
+     it with the topic, the quotes and plan.md. Start the lesson with
+     `horchestra-team slash teach --to tutor "<topic>"`, or start a walk by
+     messaging the tutor to use glitch-walk.
+   - Note the offer and the choice in the Lessons section.
+   - The cycle does not wait for the lesson.
+
+Every retro reads plan.md's Process cost line (time per phase, approvals,
+reopens). Propose at least one simplification for every rule you add: a
+gate that never caught anything, an instruction nobody needed. Say so if
+the process took longer than the work.
+
 ## When to offer a skill
 
 Ask in one short line, at most once per moment, and never while the human is
@@ -354,6 +407,8 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Plan a subtask (also: subtask edit N ..., subtask rm N).
   horchestra-team cycle verify N "<checked>" | reopen N "<why>" | amend "<what, why>"
       Verify phase; changes to the frozen plan.
+  horchestra-team factory [show | catalog | add ROLE | upgrade ROLE]
+      The factory; `hire ROLE --from-factory [FACTORY_ROLE]` staffs from it.
   horchestra-team assign <ROLE> --subtask N | --adhoc "..."
       Cycle work, or small unplanned work during a cycle.
   horchestra-team flow [setup-declined|setup-ask|retro-done]
