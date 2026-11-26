@@ -27,6 +27,11 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- Cycle sizes: `light` (default; one approval, the plan) and `full`.
+  Subtasks take `--check-cmd`: `done` runs it in the member's folder and
+  refuses while it fails, `cycle verify` re-runs it. Implement (and a light
+  cycle's verify) move on by themselves once every subtask passes. A blocked
+  cycle task reminds the orchestrator to ask the human before rescoping.
 - Agents start with prompt suggestions off; Claude members may `git add` and
   `git commit` without asking. The plan freeze needs the cycle's JSON
   committed too; a hire brief during a cycle counts as ad-hoc work; lock

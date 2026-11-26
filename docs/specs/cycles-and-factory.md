@@ -147,6 +147,28 @@ cannot press a key in the map pane by running a command. But it is not a
 cryptographic guarantee. An agent could still send keys to the map pane, so
 the log makes it visible.
 
+### Sizes (added after the first simulation)
+
+- **light** (default): align happens inside plan, and the human approves
+  once, the plan.
+- **full**: the human also approves the alignment and accepts the results.
+
+In both sizes, implement moves on by itself when every subtask is done.
+A light cycle's verify also moves on by itself.
+
+### Proven done (slice 2b)
+
+A subtask may carry `--check-cmd`: a shell command that passes only when its
+acceptance check holds.
+- `done` runs it in the member's folder and refuses while it fails; its
+  passing output is the evidence.
+- `cycle verify` runs it again in the project.
+
+There is deliberately no Stop hook: `done` already refuses a false done, and
+the idle nudge catches a member that stops without running it. A blocked
+cycle task reminds the orchestrator to ask the human before rescoping, since
+agents tend to call hard work infeasible too early.
+
 ### No cycle
 
 Small fixes go through `assign --adhoc` and need no cycle. Teams can work
@@ -189,6 +211,8 @@ holds.
   overlays/<skill>.md        additions to external skills (e.g. to-tickets → plan.md)
   kits.toml                  external kits, pinned (mattpocock/skills @ commit)
   record/<role>.csv          track record per role version
+  (role.toml also holds `writes`, enforced by a member hook, plus `model`
+  and `max_turns`; the tutor role carries `teach` and `glitch-walk`)
 ```
 
 ### Using it
@@ -219,6 +243,11 @@ holds.
 Input: `plan.md`, the verification log, `tasks.json`, messages, permission
 prompts, nudges, and the transcripts in `sessions.toml`.
 
+Every retro prints the process's own cost, for example
+`cycle 004 (light): 41 min, 1 approval, 0 rework, 2 human pulls`. It must
+propose at least one simplification for every rule it adds: a gate that
+never caught anything, an instruction nobody needed.
+
 1. **Project.** For each subtask, what went wrong, classified by one cause:
    plan, brief, role prompt, skill, tools, model or kind, project-specific.
    Fixes for the project go into the Retro section and the next cycle.
@@ -236,6 +265,9 @@ prompts, nudges, and the transcripts in `sessions.toml`.
    - surprise at results;
    - amendments accepted without discussion;
    - parked `/teach` questions still open.
+
+   Each topic is offered as a lesson (`teach`, for a concept) or a walk
+   (`glitch-walk`, for how this project's own code produces a result).
 
    Each finding is quoted with why it matters for the research. The
    orchestrator offers up to three topics plus "none" as a multiple-choice
@@ -305,11 +337,14 @@ Each slice is a commit set with tests, and each is usable on its own.
    lines, and the orchestrator protocol section.
 2. **Subtasks and enforcement**: subtask commands, agree/counter,
    `assign --subtask/--adhoc`, `done --evidence`, verify/reopen, amendments.
+   2b. **Proven done and sizes**: `--check-cmd`, light and full cycles,
+   auto-advance. (Done.)
 3. **Skill driving**: typing the enforced skills at phase entry, the
    `to-tickets` overlay, and task briefs naming `tdd`.
 4. **Sessions**: `sessions.toml`, holding and releasing transcripts, keeping
    fired members' ids, and the `cleanupPeriodDays` warning.
-5. **Map: task flow**: task edges, the task list, details.
+5. **Map: task flow**: task edges, the task list, details (look at
+   chief-of-staff-crew's flow board first).
 6. **Map: cycle section**: the phase strip, the agent × phase grid, cell
    details, approve with `a`, and the approve plugin action.
 7. **Factory**: `factory init --from`, `hire --from factory`, pinning and

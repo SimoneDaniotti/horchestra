@@ -443,7 +443,12 @@ turns it off. Antigravity members get the rule as an instruction only.
 ### Cycles: align, plan, implement, verify, retro
 
 A cycle runs one macro task through five phases, recorded in one
-`docs/cycles/<NNN>-<slug>/plan.md`. Each phase has one skill, typed in for the
+`docs/cycles/<NNN>-<slug>/plan.md`. It comes in two sizes:
+
+- **light**, the default: align happens inside plan, and you approve once,
+  the plan;
+- **full** (`--size full`): you also approve the alignment and accept the
+  results. Each phase has one skill, typed in for the
 orchestrator when the phase opens, and a gate that `horchestra-team cycle
 advance` enforces:
 
@@ -451,18 +456,18 @@ advance` enforces:
 |---|---|---|
 | align | `/grill-with-docs` | Goal and Decisions are written, and you approve |
 | plan | `/to-tickets` | every subtask has an owner, a deliverable and an acceptance check, its owner agreed (`cycle agree`), plan.md and `.orchestra/cycles/<NNN>.json` are committed, and you approve: that commit is tagged `prereg/<NNN>-<slug>` |
-| implement | `tdd` (members) | every subtask is done with `--evidence` |
-| verify | `code-review` | every subtask is verified, and you accept the results |
+| implement | `tdd` (members) | every subtask is done: its `--check-cmd` passes (or, without one, `--evidence`); moves on by itself |
+| verify | `code-review` | every subtask is verified, which re-runs its check; full: you accept the results, light: moves on by itself |
 | retro | `/retro` | the Retro section is written (`cycle close`) |
 
 ```sh
 horchestra-team cycle start "c9 firm-size heterogeneity"
 horchestra-team cycle subtask add --owner econ --deliverable "12 verdict rows" \
-    --check "audit replicates within 5%" --needs 1
+    --check "audit replicates within 5%" --check-cmd "uv run pytest tests/test_c9.py" --needs 1
 horchestra-team cycle propose          # owners agree or counter
 horchestra-team cycle approve          # you, in your own shell
 horchestra-team assign econ --subtask 2
-horchestra-team done 14 "rows written" --evidence "outputs/c9.csv; pytest 4 passed"
+horchestra-team done 14 "rows written"     # runs the check command; refuses if it fails
 horchestra-team cycle verify 2 "Spec ok vs check; Standards ok"
 ```
 
