@@ -265,6 +265,55 @@ class CycleJourneyTest(JourneyCase):
         self.ok("assign", "econ", "--subtask", "1", "name the row id in every error")
         self.assertIn("name the row id in every error", tasks.load(self.project)["tasks"][-1]["text"])
 
+    def test_conversations_are_held_until_the_retro_and_released_at_close(self):
+        import team
+        econ_session = self.member("econ")["session"]
+        transcript = os.path.join(self.claude, "projects", "-proj", econ_session + ".jsonl")
+        self.write(transcript, '{"type": "assistant"}\n')
+        self.write(os.path.join(transcript[:-6], "subagents", "agent-1.jsonl"), "{}\n")
+        self.ok("cycle", "start", "q", pane=self.human)
+        roles = [r["role"] for r in self.cyc()["sessions"]]
+        self.assertEqual(roles, ["orchestrator", "econ"])
+        audit = self.hire("audit", "read the plan")
+        self.assertIn("audit", [r["role"] for r in self.cyc()["sessions"]])
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "agree", "1", pane=self.econ)
+        fill(self.project, self.cyc(), goal="g", decisions="d", team="econ, audit")
+        self.ok("cycle", "approve", pane=self.human)
+        held = team.held_dir(team.resolve_space()[0], self.cyc())
+        copy = os.path.join(held, f"econ-{econ_session}")
+        self.assertTrue(os.path.isfile(os.path.join(copy, econ_session + ".jsonl")))
+        self.assertTrue(os.path.isfile(os.path.join(copy, "subagents", "agent-1.jsonl")))
+        self.ok("fire", "audit")
+        row = next(r for r in self.cyc()["sessions"] if r["role"] == "audit")
+        self.assertIn("ended", row)  # a fired member's conversation stays listed
+        with open(os.path.join(cycles.folder(self.project, self.cyc()), "sessions.toml")) as fh:
+            self.assertIn('role = "audit"', fh.read())
+        listing = self.ok("cycle", "sessions")
+        self.assertIn(copy, listing)
+        self.assertIn("audit", listing)
+        self.ok("assign", "econ", "--subtask", "1")
+        task = tasks.load(self.project)["tasks"][-1]["id"]
+        self.ok("done", str(task), "rows", "--evidence", "pytest ok", pane=self.econ)
+        self.ok("cycle", "verify", "1", "ok")
+        fill(self.project, self.cyc(), retro="fine")
+        self.assertTrue(os.path.isdir(held))
+        self.assertIn("released the transcript copies", self.ok("cycle", "close"))
+        self.assertFalse(os.path.isdir(held))
+        self.assertTrue(os.path.isfile(transcript))  # originals are never touched
+
+    def test_close_can_keep_the_transcripts(self):
+        import team
+        self.write(os.path.join(self.claude, "projects", "-proj", self.member("econ")["session"] + ".jsonl"), "{}\n")
+        self.ok("cycle", "start", "q", pane=self.human)
+        state = cycles.load(self.project, 1)
+        with cycles.editing(self.project, 1) as st:
+            cycles.set_phase(st, "retro")
+        fill(self.project, state, retro="fine")
+        out = self.ok("cycle", "close", "--keep-transcripts")
+        self.assertIn("kept the transcript copies", out)
+        self.assertTrue(os.path.isdir(team.held_dir(team.resolve_space()[0], state)))
+
     def test_members_cannot_steer_the_cycle(self):
         self.assertIn("not a member", self.refused("cycle", "start", "x", pane=self.econ))
         self.ok("cycle", "start", "x")

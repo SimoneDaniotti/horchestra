@@ -25,6 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import herdr_client as hc  # noqa: E402
+import activity  # noqa: E402
 import cycles  # noqa: E402
 import kit  # noqa: E402
 import outbox  # noqa: E402
@@ -2443,6 +2444,8 @@ def cmd_hire(args):
             f"{args.role} stays on the team (pane {kept}) but did not finish starting: {exc}. "
             f"Answer the agent's prompt in pane {kept} if it shows one, then run "
             "`horchestra-team sync`") from exc
+    space.team = load(space.team_file)  # sync recorded the new member's session
+    record_cycle_sessions(space)
     show_maps(space)
     pane = space.pane(args.role)
     print(f"hired {args.role}: agent {space.agent_name(args.role)} in pane {pane['pane_id'] if pane else '?'}"
@@ -2476,6 +2479,8 @@ def cmd_fire(args):
     # Resolve before saving: the verification needs the member's session.
     pane, problem = space.verified_pane(role)
     entry = space.entry(role)
+    # Keep its conversation for the open cycle's retro before it leaves team.toml.
+    record_cycle_sessions(space, ended=role, hold=True)
     team["member"] = [m for m in team["member"] if m["role"] != role]
     save(space.team_file, team)
     if pane:
@@ -2522,7 +2527,9 @@ PHASE_GUIDE = {
                "and assign it again. {after_verify}"),
     "retro": ("Run the retro (/retro typed in for you) over this cycle: write the Retro section "
               "of {plan} with what went wrong per subtask and its cause, then "
-              "`horchestra-team cycle close`."),
+              "`horchestra-team cycle close`. `horchestra-team cycle sessions` lists every "
+              "conversation of the cycle (fired members' too) and where its transcript copy is; "
+              "close releases the copies."),
     "closed": "The cycle is closed. Start the next one with `horchestra-team cycle start \"<title>\"`.",
 }
 LIGHT_PLAN_GUIDE = ("This is a light cycle: align and plan are one conversation. Run /grill-with-docs "
@@ -2597,7 +2604,7 @@ def enter_phase(space, me, state):
              "plan": f"cycle {state['id']:03d}: subtasks go into {plan} via `horchestra-team cycle subtask add`, "
                      "not GitHub issues; each needs an owner, a deliverable and an acceptance check.",
              "retro": f"cycle {state['id']:03d}: read {plan}, its verification log, `horchestra-team tasks --all` "
-                      "and the members' conversations; write the Retro section."}
+                      "and the conversations listed by `horchestra-team cycle sessions`; write the Retro section."}
     if orch.get("pane_id") != me.get("pane_id"):
         prompt(orch["pane_id"], guide)
     else:
@@ -2634,13 +2641,17 @@ def cycle_transition(space, me, number, route=None):
     """
     state = cycles.load(space.root, number)
     tag = freeze_plan(space, state) if state["phase"] == "plan" else None
+    current = team_sessions(space)
     with cycles.editing(space.root, number) as state:
+        cycles.note_sessions(state, current)
         if route:
             state["approvals"].append({"phase": state["phase"], "at": cycles.stamp(), "route": route})
             cycles.log(state, f"{state['phase']} approved via {route}")
         if tag:
             state["frozen_at"] = tag
         cycles.set_phase(state, cycles.next_phase(state["phase"]))
+    if state["phase"] != "closed":
+        hold_transcripts(space, state)  # safe from Claude's own cleanup until the retro
     print(f"cycle {number:03d}: now in {state['phase']}" + (f" (plan frozen at {tag})" if tag else ""))
     enter_phase(space, me, state)
     return state
@@ -2684,6 +2695,91 @@ def parse_needs(text):
         raise TeamError(f"--needs takes subtask numbers, e.g. 1,2 (got {text!r})") from None
 
 
+def team_sessions(space):
+    """[(role, kind, session)] for every agent of the team with a recorded conversation."""
+    orch = space.team["orchestrator"]
+    rows = [(ORCHESTRATOR, orch.get("kind", "claude"), orch.get("session"))]
+    rows += [(m["role"], m.get("kind") or space.team.get("default_kind", "claude"), m.get("session"))
+             for m in space.team["member"]]
+    return [r for r in rows if r[2]]
+
+
+def held_dir(space, state):
+    """Where a cycle's transcripts are copied until its retro has read them."""
+    key = hashlib.sha1(os.path.realpath(space.root).encode()).hexdigest()[:4]
+    return os.path.join(STATE_DIR, "cycles", f"{os.path.basename(space.root)}-{key}", f"{state['id']:03d}")
+
+
+def transcript_files(kind, session):
+    """The files holding one conversation (main transcript plus Claude subagents)."""
+    if kind == "agy":
+        base = os.path.join(AGY_CONVERSATIONS, f"{os.path.basename(session)}.db")
+        return [p for p in (base, base + "-wal", base + "-shm") if os.path.isfile(p)]
+    main = activity.locate(kind, session)
+    return ([main] + activity.subagent_files(kind, main)) if main else []
+
+
+def hold_transcripts(space, state):
+    """Copy every recorded conversation of the cycle; returns (copied, not found)."""
+    import shutil
+
+    copied, missing = 0, []
+    for row in state.get("sessions") or []:
+        files = transcript_files(row["kind"], row["session"])
+        if not files:
+            missing.append(f"{row['role']} {row['session']}")
+            continue
+        target = os.path.join(held_dir(space, state), f"{row['role']}-{row['session']}")
+        for path in files:
+            rel = os.path.basename(path) if os.path.dirname(path) == os.path.dirname(files[0]) \
+                else os.path.join("subagents", os.path.basename(path))
+            dest = os.path.join(target, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            try:
+                shutil.copy2(path, dest)
+                copied += 1
+            except OSError:
+                missing.append(path)
+    return copied, missing
+
+
+def record_cycle_sessions(space, ended=None, hold=False):
+    """Note the team's conversations in the open cycle (and copy them when `hold`)."""
+    if not cycles_on(space.team):
+        return None
+    state = active_cycle(space)
+    if state is None:
+        return None
+    current = team_sessions(space)
+    with cycles.editing(space.root, state["id"]) as state:
+        cycles.note_sessions(state, current)
+        if ended:
+            cycles.end_sessions(state, ended)
+    if hold:
+        hold_transcripts(space, state)
+    return state
+
+
+def release_transcripts(space, state):
+    import shutil
+
+    folder = held_dir(space, state)
+    if os.path.isdir(folder):
+        shutil.rmtree(folder, ignore_errors=True)
+        return True
+    return False
+
+
+def claude_cleanup_days():
+    """Claude Code deletes transcripts older than this many days (its default is 30)."""
+    try:
+        with open(os.path.join(claude_config_dir(), "settings.json")) as fh:
+            value = json.load(fh).get("cleanupPeriodDays", 30)
+    except (OSError, ValueError, AttributeError):
+        return 30
+    return value if isinstance(value, int) else 30
+
+
 def auto_advance(space, me, state):
     """Leave implement or verify on its own once the gate is met and needs no human."""
     if not cycles.auto_next(state) or cycles.missing(space.root, state, member_roles(space)):
@@ -2716,6 +2812,11 @@ def cmd_cycle(args):
             raise TeamError(str(exc)) from exc
         if worktree.is_repo(space.root):
             worktree.exclude(space.root)  # lock files stay out of `git status`
+        record_cycle_sessions(space)
+        if claude_cleanup_days() < 60:
+            print(f"note: Claude Code deletes transcripts after {claude_cleanup_days()} days "
+                  "(cleanupPeriodDays); Horchestra copies this cycle's at each phase change, but "
+                  "a phase longer than that can lose early conversations")
         print(f"cycle {state['id']:03d} ({state['size']}) started: {cycle_rel_plan(space, state)}")
         enter_phase(space, me, state)
     elif action in ("advance", "close"):
@@ -2731,7 +2832,29 @@ def cmd_cycle(args):
         if cycles.human_gate(state):
             raise TeamError(f"leaving {state['phase']} needs the human to approve "
                             f"{cycles.human_gate(state)}: {APPROVE_HOW}")
-        cycle_transition(space, me, state["id"])
+        state = cycle_transition(space, me, state["id"])
+        if state["phase"] == "closed":
+            if getattr(args, "keep_transcripts", False):
+                hold_transcripts(space, state)  # the final versions
+                print(f"kept the transcript copies in {held_dir(space, state)}")
+            elif release_transcripts(space, state):
+                print("released the transcript copies held for the retro")
+    elif action == "sessions":
+        state = active_cycle(space) or cycles.latest(space.root)
+        if state is None:
+            raise TeamError("no cycle yet")
+        if state["phase"] != "closed":
+            state = record_cycle_sessions(space) or state
+        rows = state.get("sessions") or []
+        if not rows:
+            print(f"cycle {state['id']:03d}: no conversations recorded yet")
+        for r in rows:
+            held = os.path.join(held_dir(space, state), f"{r['role']}-{r['session']}")
+            files = transcript_files(r["kind"], r["session"])
+            where = held if os.path.isdir(held) else (files[0] if files else "not found on disk")
+            ended = f", ended {r['ended']}" if r.get("ended") else ""
+            print(f"{r['role']:<14}{r['kind']:<8}{r['session']}  ({r['first_seen']} to {r['last_seen']}{ended})")
+            print(f"{'':<22}{where}")
     elif action == "approve":
         if me.get("agent"):
             raise TeamError("only the human approves: " + APPROVE_HOW)
@@ -3331,7 +3454,9 @@ def main(argv=None):
                          help="light (default): one approval, the plan; full: also the alignment and the results")
     cycle_sub.add_parser("advance", help="leave the phase when its gate is met")
     cycle_sub.add_parser("approve", help="the human approves the current gate or a pending amendment")
-    cycle_sub.add_parser("close", help="close the cycle after its retro")
+    close_p = cycle_sub.add_parser("close", help="close the cycle after its retro (releases the transcript copies)")
+    close_p.add_argument("--keep-transcripts", action="store_true", help="keep the copies, e.g. for a paper")
+    cycle_sub.add_parser("sessions", help="every conversation of the cycle and where its transcript is")
     cycle_sub.add_parser("propose", help="send each owner its proposed subtasks to agree or counter")
     subtask_p = cycle_sub.add_parser("subtask", help="add, edit or remove a subtask (plan phase)")
     subtask_p.add_argument("op", choices=("add", "edit", "rm"))

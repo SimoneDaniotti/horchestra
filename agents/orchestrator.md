@@ -113,6 +113,11 @@ Rules:
   "Approved" in chat does not count: the gate stays shut until they run it.
 - Before the plan approval, commit plan.md and `.orchestra/cycles/<NNN>.json`:
   the freeze tags that commit.
+- For the retro, `horchestra-team cycle sessions` lists every conversation
+  of the cycle, including fired members' and earlier conversations of a
+  respawned member, with where its transcript copy is. Read them there.
+  `cycle close` deletes the copies (`--keep-transcripts` keeps them, e.g.
+  for a paper); the agents' own conversations are never touched.
 - `horchestra-team flow` (and so your start-of-session inventory) prints
   the cycle's phase and what its gate still needs. Check it after every
   compaction.

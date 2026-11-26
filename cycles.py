@@ -133,6 +133,7 @@ def _write(root, state):
         fh.write("\n")
     os.replace(tmp, path)
     write_plan(root, state)
+    write_sessions(root, state)
 
 
 def log(state, event, now=None):
@@ -269,6 +270,57 @@ def write_plan(root, state):
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
         fh.write(text)
+    os.replace(tmp, path)
+
+
+# ---- sessions ---------------------------------------------------------------
+
+
+def note_sessions(state, current, now=None):
+    """Add the team's current conversations [(role, kind, session)] to the record.
+
+    A row is never dropped: a fired member's or a respawned member's earlier
+    conversation stays listed until the retro has read it.
+    """
+    rows = state.setdefault("sessions", [])
+    for role, kind, session in current:
+        if not session:
+            continue
+        row = next((r for r in rows if r["session"] == session), None)
+        if row is None:
+            rows.append({"role": role, "kind": kind, "session": session,
+                         "first_seen": stamp(now), "last_seen": stamp(now)})
+        else:
+            row["last_seen"] = stamp(now)
+            row.pop("ended", None)
+
+
+def end_sessions(state, role, now=None):
+    for row in state.get("sessions", []):
+        if row["role"] == role and not row.get("ended"):
+            row["ended"] = stamp(now)
+
+
+def sessions_path(root, state):
+    return os.path.join(folder(root, state), "sessions.toml")
+
+
+def write_sessions(root, state):
+    rows = state.get("sessions") or []
+    if not rows:
+        return
+    out = [f"# Conversations that took part in cycle {state['id']:03d}, for its retro.",
+           "# Written by Horchestra; `horchestra-team cycle sessions` shows where each one is.", ""]
+    for r in rows:
+        out.append("[[session]]")
+        for key in ("role", "kind", "session", "first_seen", "last_seen", "ended"):
+            if r.get(key):
+                out.append(f"{key} = {json.dumps(r[key])}")
+        out.append("")
+    path = sessions_path(root, state)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as fh:
+        fh.write("\n".join(out))
     os.replace(tmp, path)
 
 
