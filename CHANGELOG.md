@@ -27,6 +27,10 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- Agents start with prompt suggestions off; Claude members may `git add` and
+  `git commit` without asking. The plan freeze needs the cycle's JSON
+  committed too; a hire brief during a cycle counts as ad-hoc work; lock
+  files are kept out of `git status`.
 - Cycles: `cycle start/advance/approve/close` run one macro task through
   align, plan, implement, verify and retro, each with one skill typed in for
   the orchestrator and a gate. Subtasks need their owner's agreement; the

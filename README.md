@@ -450,7 +450,7 @@ advance` enforces:
 | Phase | Skill | Leaves when |
 |---|---|---|
 | align | `/grill-with-docs` | Goal and Decisions are written, and you approve |
-| plan | `/to-tickets` | every subtask has an owner, a deliverable and an acceptance check, its owner agreed (`cycle agree`), plan.md is committed, and you approve: the plan is tagged `prereg/<NNN>-<slug>` |
+| plan | `/to-tickets` | every subtask has an owner, a deliverable and an acceptance check, its owner agreed (`cycle agree`), plan.md and `.orchestra/cycles/<NNN>.json` are committed, and you approve: that commit is tagged `prereg/<NNN>-<slug>` |
 | implement | `tdd` (members) | every subtask is done with `--evidence` |
 | verify | `code-review` | every subtask is verified, and you accept the results |
 | retro | `/retro` | the Retro section is written (`cycle close`) |
@@ -474,10 +474,16 @@ While a cycle is open:
 - `done` on cycle work needs `--evidence`;
 - after the freeze, changes go through `cycle amend`, which you approve.
 
-`cycle approve` refuses when run inside an agent. The approval is logged in
+`cycle approve` refuses when run inside an agent, so you run it in a plain
+terminal; "approved" in chat does not count. The approval is logged in
 plan.md with how it was given. This makes it hard for an agent to approve
 for you, but it doesn't make it impossible. `cycles = false` in team.toml
 turns cycles off.
+
+Agents Horchestra starts run with Claude Code's prompt suggestions off, so
+an Enter on an empty-looking input box cannot send a guessed prompt as
+yours. Claude members may run `git add` and `git commit` without asking;
+cycle tasks ask them to commit the failing test before the code.
 
 ### Permission prompts go to the orchestrator
 
