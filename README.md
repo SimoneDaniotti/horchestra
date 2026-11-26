@@ -116,7 +116,7 @@ to it. Press `?` in any map to see every key.
 | `c` | move into the cycle's subtasks (`Esc` back); the details box shows the selected subtask |
 | `y` `y` | approve the cycle's gate when it waits for you (press twice) |
 | `b` | show or hide the tasks and cycle sections |
-| `f` | open the file viewer on the selected subtask, task or agent (needs herdr-file-viewer) |
+| `f` | open the file viewer on the selected subtask, task or agent |
 | `[` `]` | activity plot: shorter / longer window (10m · 30m · 1h · 3h · 12h) |
 | `z` | zoom into the selected agent's session with [zoetrope](https://github.com/furkankly/zoetrope) |
 | `W` `A` `S` `D` (shift) | dock the maps (or the overview) at the top / left / bottom / right; remembered |
@@ -455,9 +455,9 @@ Claude members also get a git guard (adapted from Matt Pocock's
 orchestrator merges and pushes. `git_guard = false` at the top of team.toml
 turns it off. Antigravity members get the rule as an instruction only.
 
-### Cycles: align, plan, implement, verify, retro
+### Cycles: align, plan, implement, verify
 
-A cycle runs one macro task through five phases, recorded in one
+A cycle runs one macro task through four phases, recorded in one
 `docs/cycles/<NNN>-<slug>/plan.md`. It comes in two sizes:
 
 - **light**, the default: align happens inside plan, and you approve once,
@@ -472,8 +472,9 @@ advance` enforces:
 | align | `/grill-with-docs` | Goal and Decisions are written, and you approve |
 | plan | `/to-tickets` | every subtask has an owner, a deliverable and an acceptance check, its owner agreed (`cycle agree`), plan.md and `.orchestra/cycles/<NNN>.json` are committed, and you approve: that commit is tagged `prereg/<NNN>-<slug>` |
 | implement | `tdd` (members) | every subtask is done: its `--check-cmd` passes (or, without one, `--evidence`); moves on by itself |
-| verify | `code-review` | every subtask is verified, which re-runs its check; full: you accept the results, light: moves on by itself |
-| retro | `/retro` | the Retro section is written (`cycle close`) |
+| verify | `code-review` | every subtask is verified, which re-runs its check; full: you accept the results, light: closes by itself |
+
+A closed cycle waits for the next retro (below).
 
 ```sh
 horchestra-team cycle start "c9 firm-size heterogeneity"
@@ -487,7 +488,7 @@ horchestra-team cycle verify 2 "Spec ok vs check; Standards ok"
 ```
 
 State lives in `.orchestra/cycles/<NNN>.json`, and plan.md is rendered from
-it. Agents write only the free-text sections (Goal, Decisions, Team, Retro).
+it. Agents write only the free-text sections (Goal, Decisions, Team).
 While a cycle is open:
 
 - `assign` needs `--subtask N` (agreed, with its needs done) or `--adhoc`;
@@ -498,9 +499,14 @@ Every conversation that takes part in a cycle is listed in
 `docs/cycles/<NNN>-<slug>/sessions.toml`, fired members' too. At each phase
 change Horchestra copies the transcripts to its state folder, so Claude
 Code's own cleanup (after `cleanupPeriodDays`, 30 by default) cannot delete
-them before the retro reads them. `horchestra-team cycle sessions` shows
-where each one is. `cycle close` deletes the copies, and `cycle close
+them before a retro reads them. `horchestra-team cycle sessions` shows
+where each one is. `retro close` deletes the copies, and `retro close
 --keep-transcripts` keeps them.
+
+The words you settle during `/grill-with-docs` go into the project's
+`GLOSSARY.md` (and decisions into `docs/adr/`). They last across cycles:
+the next grilling starts from them, and every member is told to read the
+glossary and use its terms.
 
 `cycle approve` refuses when run inside an agent, so you run it in a plain
 terminal; "approved" in chat does not count. The approval is logged in
@@ -523,11 +529,15 @@ cycle tasks ask them to commit the failing test before the code.
 
 ### Showing diffs: the file viewer
 
-With [herdr-file-viewer](https://github.com/smarzban/herdr-file-viewer)
-installed (`herdr plugin install smarzban/herdr-file-viewer`, plus
-`brew install git-delta glow bat`), `horchestra-team view` opens it beside the
-orchestrator in the team's space. Changed files show as diffs, Markdown
-renders, and code is highlighted:
+Horchestra includes its own copy of
+[herdr-file-viewer](https://github.com/smarzban/herdr-file-viewer) by Saeed
+Marzban (MIT) in `viewer/`, so its details can be changed here; see
+`viewer/VENDORED.md` for what changed and how to take upstream versions.
+Installing Horchestra builds it with `viewer/build.sh`, which needs Rust
+(`brew install rustup && rustup default stable`); `brew install git-delta glow
+bat` adds diffs, Markdown and highlighting. `horchestra-team view` opens it
+beside the orchestrator in the team's space. Changed files show as diffs,
+Markdown renders, and code is highlighted:
 
 - `view subtask N`: a subtask's owner's folder, at verify;
 - `view factory`: the factory's pending retro proposals, before you
@@ -569,21 +579,38 @@ horchestra-team factory reject              # sets the proposals aside (git stas
 - **`writes`** limits a Claude member's file edits to those paths, through a
   hook. **`mcps`** gives the member the factory's `mcps/<name>.json` servers.
 - **Proposals:** the retro edits the factory but never commits. You accept
-  or reject, and a cycle cannot close before you do.
+  or reject, and a retro cannot close before you do.
 - **Track record:** at close, each factory role's results go into its track
   record (subtasks, verified first try, reopens), shown in `CATALOG.md`.
 - **glitch-walk:** `factory init` adds the `glitch-walk` skill
   (Glitch Cat Club, MIT) for the tutor's walks through the project's own code.
 
-A cycle's retro has three layers:
-- **project:** causes per subtask, with quoted evidence in
-  `retro/evidence.md`, which the gate requires;
+### Retros: every few hours, over several cycles
+
+A cycle is about an hour of work, so the retro is not part of it. One retro
+looks back over every cycle closed since the last one, by default every
+four hours (`retro_every_hours = 8` in team.toml for once a day of work).
+`horchestra-team flow` and the map say how many cycles wait and when a
+retro is due; the orchestrator offers it at a pause, and you can ask for one
+sooner.
+
+```sh
+horchestra-team retro            # due? which cycles wait?
+horchestra-team retro start      # opens docs/retros/<NNN>-<date>/retro.md, types /retro in
+horchestra-team retro sessions   # the conversations of every cycle in it
+horchestra-team retro close      # marks the cycles covered, deletes the transcript copies
+```
+
+A retro has three layers:
+- **project:** causes per cycle and subtask, with quoted evidence in
+  `evidence.md` next to retro.md, which the gate requires;
 - **factory:** the proposals above;
 - **lessons:** up to three topics where you seemed unsure, each offered as
   a lesson (`teach`) or a walk (`glitch-walk`).
 
-plan.md shows a Process cost line (minutes per phase, approvals, reopens),
-and the retro must propose one simplification for every rule it adds.
+Each cycle's Process cost line (minutes per phase, approvals, reopens) is
+listed in retro.md, and the retro must propose one simplification for every
+rule it adds.
 
 ### Permission prompts go to the orchestrator
 
@@ -601,7 +628,8 @@ agy member stalls until you answer it in its pane.
 ### Skills kit
 
 Horchestra gives every team Matt Pocock's engineering skills
-([mattpocock/skills](https://github.com/mattpocock/skills), MIT), split by job:
+([mattpocock/skills](https://github.com/mattpocock/skills), MIT), from its own
+copy in `skills-kit/`, split by job:
 
 | Who | Skills |
 |---|---|
@@ -612,13 +640,15 @@ Horchestra gives every team Matt Pocock's engineering skills
 `implement-spec` and `chief-of-staff` are left out: they run tickets as
 hidden subagents, which the team does with visible members.
 
-Setup clones the repo into `~/.local/state/horchestra/kit/`. Each agent
-loads its set for its own session (`--add-dir`, or skill paths for agy), so
-your own skill list is untouched. Starting an orchestrator (`up` or `init`)
-pulls upstream changes in the background, at most hourly; running agents
-pick them up when they restart or `respawn`. `horchestra-team kit` shows the
-kit, `kit update` fetches now, and `kit = false` at the top of team.toml
-turns it off for a space. If you installed the `mattpocock-skills` Claude
+Edit a skill in `skills-kit/` like any other Horchestra file; nothing
+downloads over it. Each agent loads its set for its own session
+(`--add-dir`, or skill paths for agy), so your own skill list is untouched;
+running agents pick up edits when they restart or `respawn`. Matt Pocock's
+newer versions come in by merge, keeping your edits: `horchestra-team kit
+update` does it now, and the `hooks/pre-push` git hook does it before every
+push, committing the merge on its own and stopping the push so you can look
+first (see `skills-kit/VENDORED.md`). `horchestra-team kit` shows the kit,
+and `kit = false` at the top of team.toml turns it off for a space. If you installed the `mattpocock-skills` Claude
 Code plugin, Claude agents have every skill already and the kit adds nothing
 to them. A member's `--only-skill` allowlist also blocks kit skills it does
 not name.
@@ -635,7 +665,7 @@ offers them at the right moment instead, and on your "yes" runs
 | `/setup-matt-pocock-skills` | the repo has no `docs/agents/issue-tracker.md` (a "no" is saved in team.toml) |
 | `/grill-with-docs` | you bring new work that needs decisions or several members |
 | `/to-spec`, `/to-tickets`, then `/compact` | the grilling has no open questions left |
-| `/retro` | 8 tasks done since the last retro, a set of tickets is finished, or a PR merged |
+| the retro (`retro start`) | closed cycles wait and `retro_every_hours` (4) have passed; with `cycles = false`, `/retro` after 8 done tasks |
 | `/teach` (in the tutor's pane) | you park a question or say you don't understand something |
 
 `horchestra-team flow` shows what is due; the orchestrator runs it at the

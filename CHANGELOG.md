@@ -27,6 +27,26 @@
   diagnosing-bugs, prototype, research, codebase-design), per session.
   Starting an orchestrator updates it; `horchestra-team kit [update]`;
   `kit = false` in team.toml opts a space out.
+- The file viewer is part of Horchestra: `viewer/` is a copy of
+  herdr-file-viewer v1.18.0 (MIT), built from source by `viewer/build.sh`
+  and declared in Horchestra's manifest (pane `file-viewer`, actions
+  `open-file-viewer[-tab|-at|-at-tab]`). `setup` binds `prefix+f` /
+  `prefix+shift+f` to it once built; the separate plugin is no longer needed.
+- The skills kit is Horchestra's own copy in `skills-kit/` (17 skills from
+  mattpocock/skills, MIT), editable and never downloaded over.
+  `horchestra-team kit update` merges upstream's changes since the commit in
+  `skills-kit/UPSTREAM.toml`, keeping local edits (conflicts get markers);
+  `hooks/pre-push` runs it before each push and commits the merge on its own.
+- Retros left the cycle: a cycle is align, plan, implement, verify, and
+  closes at verify. `horchestra-team retro [start | sessions | close]` looks
+  back over every cycle closed since the last retro, writing
+  `docs/retros/<NNN>-<date>/retro.md` (Project, Factory, Lessons) and
+  `evidence.md`; `flow` and the map say when one is due (every
+  `retro_every_hours`, default 4). Transcript copies are kept until a retro
+  closes; factory proposals block `retro close`. A cycle left in the old
+  retro phase counts as closed and waits for a retro.
+- Members are told to read the project's GLOSSARY.md, written while
+  aligning, and to use its terms.
 - `horchestra-team view [factory | ROLE | subtask N | PATH[:LINE]]` opens
   herdr-file-viewer beside the orchestrator (diffs, rendered Markdown, code);
   `f` in the map does the same for the selection. `setup` binds `prefix+a`
