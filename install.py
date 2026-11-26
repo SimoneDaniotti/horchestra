@@ -8,8 +8,8 @@ outside the plugin directory, and `teardown` removes exactly that:
   where a pre-0.1 install linked them, the deprecated `agentmap-*` aliases)
 - the `orchestrator` Claude Code session agent in ~/.claude/agents
 - `prefix+m` (maps in this space), `prefix+shift+m` (all-spaces overview),
-  `prefix+a` (approve the cycle gate) and, when herdr-file-viewer is
-  installed, `prefix+f` / `prefix+shift+f` (open it), in a marked block of
+  `prefix+a` (approve the cycle gate) and, once the file viewer is built,
+  `prefix+f` / `prefix+shift+f` (open it), in a marked block of
   Herdr's config.toml (only keys that are free)
 
 It never overwrites files it did not create, and only suggests (never
@@ -42,12 +42,15 @@ BINDINGS = [
     ("prefix+shift+m", "horchestra.overview", "all-spaces agent map", ()),
     ("prefix+a", "horchestra.approve-cycle", "approve this space's cycle gate", ()),
 ]
-# Bound only when the herdr-file-viewer plugin is installed: Horchestra opens
-# it to show diffs (`horchestra-team view`).
-VIEWER_PLUGIN = "herdr-file-viewer"
+# Bound once the file viewer (viewer/, Horchestra's copy of herdr-file-viewer)
+# is built: Horchestra opens it to show diffs (`horchestra-team view`). Bindings
+# to the old separate plugin count as bound.
+VIEWER_BIN = os.path.join("viewer", "target", "release", "herdr-file-viewer")
 VIEWER_BINDINGS = [
-    ("prefix+f", "herdr-file-viewer.open-file-viewer", "open file viewer in split", ()),
-    ("prefix+shift+f", "herdr-file-viewer.open-file-viewer-tab", "open file viewer in tab", ()),
+    ("prefix+f", "horchestra.open-file-viewer", "open file viewer in split",
+     ("herdr-file-viewer.open-file-viewer",)),
+    ("prefix+shift+f", "horchestra.open-file-viewer-tab", "open file viewer in tab",
+     ("herdr-file-viewer.open-file-viewer-tab",)),
 ]
 BLOCK_START = "# >>> horchestra (managed by horchestra.setup; remove with horchestra.teardown)"
 BLOCK_END = "# <<< horchestra"
@@ -211,11 +214,7 @@ def command_bound(text, commands):
 
 
 def viewer_installed():
-    try:
-        out = subprocess.run([HERDR, "plugin", "list"], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return f"({VIEWER_PLUGIN})" in out
+    return os.access(os.path.join(ROOT, VIEWER_BIN), os.X_OK)
 
 
 def add_block(text, bindings=None):

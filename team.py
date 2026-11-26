@@ -2307,7 +2307,7 @@ def cmd_answer(args):
     print(f"{what}: {role}: {request or '(no request text)'}")
 
 
-VIEWER_PLUGIN = "herdr-file-viewer"
+VIEWER_PLUGIN = "horchestra"  # the viewer is part of Horchestra (viewer/)
 
 
 def view_target(space, words):
@@ -2344,7 +2344,7 @@ def view_target(space, words):
 
 
 def cmd_view(args):
-    """Open herdr-file-viewer (diffs, rendered markdown, code) on a repo or a spot in it."""
+    """Open the file viewer (diffs, rendered markdown, code) on a repo or a spot in it."""
     space, _ = resolve_space(args.file)
     root, target, label = view_target(space, args.what)
     # Beside the team's orchestrator, in the team's own space (not wherever the
@@ -2359,8 +2359,10 @@ def cmd_view(args):
     try:
         hc.call(*argv, timeout=15)
     except hc.HerdrError as exc:
-        raise TeamError(f"could not open the file viewer ({exc}); install it with "
-                        f"`herdr plugin install smarzban/{VIEWER_PLUGIN}`") from exc
+        built = os.access(os.path.join(os.path.dirname(os.path.realpath(__file__)), "viewer", "target",
+                                       "release", "herdr-file-viewer"), os.X_OK)
+        raise TeamError(f"could not open the file viewer ({exc})" + (
+            "" if built else "; it is not built yet: run `sh viewer/build.sh` in Horchestra's folder")) from exc
     print(f"opened the file viewer on {label}: changed files show as diffs. Keys: v whole file with the "
           "changes inline, D side-by-side, c changed files only, ]/[ next/previous change, b baseline "
           "branch/HEAD, a mark lines to send back")
@@ -3820,7 +3822,7 @@ def main(argv=None):
     integ = sub.add_parser("integration", help="show or set the branch member worktrees merge into")
     integ.add_argument("branch", nargs="?")
     integ.set_defaults(func=cmd_integration)
-    view_p = sub.add_parser("view", help="show the human a repo or a spot in herdr-file-viewer (diffs, markdown, code)")
+    view_p = sub.add_parser("view", help="show the human a repo or a spot in the file viewer (diffs, markdown, code)")
     view_p.add_argument("what", nargs="*", help="factory | ROLE | subtask N | PATH[:LINE[-LINE]] (default: the project)")
     view_p.set_defaults(func=cmd_view)
     merge_p = sub.add_parser("merge", help="merge a worktree member's branch into the integration branch")

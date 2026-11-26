@@ -1,0 +1,35 @@
+# Rust build output
+/target
+
+# macOS / AppleDouble
+.DS_Store
+._*
+
+# Editor / OS cruft
+*.swp
+*~
+
+# Local Claude Code tooling (skills, local settings), not part of the plugin
+.claude/
+
+# Review-gate run logs / dismissal records: local audit trail, not part of the plugin
+.review-gate/
+
+# pi-empanel run records: local review artifacts, not part of the plugin
+.empanel/
+
+# Private, per-working-copy agent overlay: never committed (see AGENTS.md routing guideline)
+AGENTS.local.md
+
+# Repo-audit backlog: internal triage snapshot, kept local only
+/AUDIT.md
+
+# Local-only design / process / meta docs: kept local only (per owner).
+# NOTE: AGENTS.md, CLAUDE.md (frozen pointer), CONTEXT.md, and constitution.md are now
+# tracked/public and intentionally NOT ignored here.
+/HANDOFF.md
+/specs/
+/docs/specs/
+/docs/adr/
+/docs/manual-verification.md
+/.agent-sdlc/

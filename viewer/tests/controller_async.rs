@@ -1,0 +1,1832 @@
+//! Session Controller: off-thread rendering (AC-23). A select intent must dispatch
+//! the (potentially slow) content render to a worker thread so `handle()` returns promptly
+//! and never blocks input; the rendered content then arrives as a later effect, drained by
+//! `poll()`. A deliberately slow renderer stub stands in for glow/delta/bat.
+
+mod common;
+
+use common::TempDir;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use herdr_file_viewer::controller::{
+    Components, ContentProvider, Controller, DiffRenderMode, EditorHandoff, EditorOutcome,
+    GitService, RenderResult, RootProviders,
+};
+use herdr_file_viewer::git::{Baseline, Status};
+use herdr_file_viewer::intent::Intent;
+use herdr_file_viewer::presenter::Focus;
+use herdr_file_viewer::preview::BranchState;
+use herdr_file_viewer::view_policy::ViewMode;
+use ratatui::text::Text;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The loading placeholder shown in the content pane while an off-thread render is in flight
+///. Spelled with the ellipsis here so a change to the placeholder string in
+/// `dispatch_render` is caught by the tests that assert it appears.
+const LOADING_PLACEHOLDER: &str = "Rendering\u{2026}";
+
+/// A renderer that sleeps before producing output — the stand-in for a slow external CLI.
+struct SlowContent {
+    delay: Duration,
+}
+impl ContentProvider for SlowContent {
+    fn render(&self, path: &Path, _mode: ViewMode, _raw_diff: Option<&str>) -> RenderResult {
+        std::thread::sleep(self.delay);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        RenderResult {
+            content: Text::raw(format!("rendered:{name}")),
+            notices: Vec::new(),
+            source: None,
+        }
+    }
+}
+
+/// A renderer whose every render blocks until the test releases it, and which reports when each
+/// render has actually STARTED.
+///
+/// This is what makes the superseded-result race forceable instead of hoped for: the test can hold
+/// a render open, dispatch a newer one behind it, then release the first so its result reaches
+/// `poll` while a newer seq is current — the exact ordering `poll`'s `seq == latest_seq` guard
+/// exists to reject, which no amount of sleeping can reliably produce.
+struct GatedContent {
+    started_tx: mpsc::Sender<String>,
+    release_rx: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+impl ContentProvider for GatedContent {
+    fn render(&self, path: &Path, _mode: ViewMode, _raw_diff: Option<&str>) -> RenderResult {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        self.started_tx
+            .send(name.clone())
+            .expect("test observes render start");
+        self.release_rx
+            .lock()
+            .expect("release gate")
+            .recv()
+            .expect("test releases the render");
+        RenderResult {
+            content: Text::raw(format!("rendered:{name}")),
+            notices: Vec::new(),
+            source: None,
+        }
+    }
+}
+
+/// AC-23 / the `seq == latest_seq` guard in `poll`: a render result that is SUPERSEDED before it
+/// lands must be dropped, never applied.
+///
+/// The two end-to-end superseded-render tests below cannot prove this — their polling loop drains
+/// the earlier result while waiting for the newest, so removing the guard does not fail them. This
+/// one forces the ordering directly: `a.rs` is held mid-render while `b.rs` is dispatched behind
+/// it, so when `a.rs` is released its result arrives carrying a stale seq. Verified to fail when
+/// the guard is removed.
+#[test]
+fn a_result_superseded_before_it_lands_is_dropped_by_poll() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "1\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "2\n").unwrap();
+
+    let (started_tx, started_rx) = mpsc::channel::<String>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(GatedContent {
+                started_tx: started_tx.clone(),
+                release_rx: Arc::clone(&release_rx),
+            }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+
+    // a.rs's render is now RUNNING and blocked inside the provider (observed, not assumed).
+    assert_eq!(
+        started_rx.recv().expect("a.rs render starts"),
+        "a.rs",
+        "the initial selection renders first"
+    );
+
+    // Dispatch b.rs behind it: `latest_seq` moves on while a.rs's result does not yet exist.
+    ctrl.handle(Intent::NavDown);
+    assert_eq!(
+        flatten(ctrl.content()),
+        LOADING_PLACEHOLDER,
+        "precondition: b.rs is selected and still rendering"
+    );
+
+    // Release a.rs: its result is produced and sent NOW, carrying the superseded seq.
+    release_tx.send(()).expect("release a.rs");
+    // b.rs's render starting is proof the worker has finished sending a.rs's result — the ordered
+    // worker takes the next job only after the previous one is sent. So the stale result is
+    // already sitting in the channel, waiting for `poll`, with no sleeping involved.
+    assert_eq!(
+        started_rx.recv().expect("b.rs render starts"),
+        "b.rs",
+        "the worker moved on to b.rs, so a.rs's stale result has been sent"
+    );
+
+    ctrl.poll();
+    assert_eq!(
+        flatten(ctrl.content()),
+        LOADING_PLACEHOLDER,
+        "a superseded result must be DROPPED by poll, not applied to the newer selection"
+    );
+
+    // And the newest result still lands normally, so the guard drops stale work without breaking
+    // the live path.
+    release_tx.send(()).expect("release b.rs");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()) == "rendered:b.rs" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "b.rs never landed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A renderer that panics only on `panic_file` and renders normally otherwise — so a test can
+/// prove BOTH that a panic is contained (the panic file → placeholder) AND that the worker
+/// survives it (a *different* file still renders real content afterwards, which can only arrive
+/// if the worker thread lived through the panic).
+struct PanicOnContent {
+    panic_file: &'static str,
+}
+impl ContentProvider for PanicOnContent {
+    fn render(&self, path: &Path, _mode: ViewMode, _raw_diff: Option<&str>) -> RenderResult {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name == self.panic_file {
+            panic!("renderer blew up on {name}");
+        }
+        RenderResult {
+            content: Text::raw(format!("rendered:{name}")),
+            notices: Vec::new(),
+            source: None,
+        }
+    }
+}
+
+struct NoGit;
+impl GitService for NoGit {
+    fn status(&self) -> BTreeMap<PathBuf, Status> {
+        BTreeMap::new()
+    }
+    fn changed_set(&self, _: Baseline) -> BTreeMap<PathBuf, Status> {
+        BTreeMap::new()
+    }
+    fn diff(&self, _: &Path, _: Baseline, _full: bool) -> String {
+        String::new()
+    }
+    fn diff_directory(&self, _rel_dir: &Path, _baseline: Baseline) -> String {
+        String::new()
+    }
+}
+
+struct NoEditor;
+impl EditorHandoff for NoEditor {
+    fn open(&mut self, _: &Path) -> EditorOutcome {
+        EditorOutcome::NoTakeover
+    }
+}
+
+/// A Git stub that records the `full_context` flag of every `diff()` call (made on the render
+/// worker thread) and reports one changed file — so a test can prove the FullDiff view asks
+/// git for whole-file context rather than the compact hunks-only diff.
+struct RecordingGit {
+    changed: BTreeMap<PathBuf, Status>,
+    diff_full_calls: Arc<Mutex<Vec<bool>>>,
+}
+impl GitService for RecordingGit {
+    fn status(&self) -> BTreeMap<PathBuf, Status> {
+        self.changed.clone()
+    }
+    fn changed_set(&self, _: Baseline) -> BTreeMap<PathBuf, Status> {
+        self.changed.clone()
+    }
+    fn diff(&self, _: &Path, _: Baseline, full_context: bool) -> String {
+        self.diff_full_calls.lock().unwrap().push(full_context);
+        if full_context {
+            "FULL".into()
+        } else {
+            "COMPACT".into()
+        }
+    }
+    fn diff_directory(&self, _rel_dir: &Path, _baseline: Baseline) -> String {
+        String::new()
+    }
+}
+
+/// Records file + directory diff calls and the baseline each used — for status-mode proofs.
+struct StatusModeGit {
+    status: BTreeMap<PathBuf, Status>,
+    file_diffs: Arc<Mutex<Vec<(PathBuf, Baseline)>>>,
+    dir_diffs: Arc<Mutex<Vec<(PathBuf, Baseline)>>>,
+}
+impl GitService for StatusModeGit {
+    fn status(&self) -> BTreeMap<PathBuf, Status> {
+        self.status.clone()
+    }
+    fn changed_set(&self, _: Baseline) -> BTreeMap<PathBuf, Status> {
+        // Deliberately empty / different from status: status mode must not use this set.
+        BTreeMap::new()
+    }
+    fn diff(&self, rel: &Path, baseline: Baseline, _full: bool) -> String {
+        self.file_diffs
+            .lock()
+            .unwrap()
+            .push((rel.to_path_buf(), baseline));
+        format!("FILEDIFF:{}", rel.display())
+    }
+    fn diff_directory(&self, rel_dir: &Path, baseline: Baseline) -> String {
+        self.dir_diffs
+            .lock()
+            .unwrap()
+            .push((rel_dir.to_path_buf(), baseline));
+        format!("DIRDIFF:{}", rel_dir.display())
+    }
+}
+
+/// Content provider that surfaces the raw_diff string so tests can assert which git path ran.
+struct EchoDiffContent;
+impl ContentProvider for EchoDiffContent {
+    fn render(&self, path: &Path, mode: ViewMode, raw_diff: Option<&str>) -> RenderResult {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        RenderResult {
+            content: Text::raw(format!(
+                "mode={mode:?};file={name};diff={}",
+                raw_diff.unwrap_or("-")
+            )),
+            notices: Vec::new(),
+            source: None,
+        }
+    }
+}
+
+/// Flatten a content `Text` to a plain string for assertions.
+fn flatten(text: &Text) -> String {
+    text.lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn an_applied_render_exposes_one_complete_active_preview_document() {
+    struct CompleteContent;
+    impl ContentProvider for CompleteContent {
+        fn render(&self, path: &Path, mode: ViewMode, _raw_diff: Option<&str>) -> RenderResult {
+            let body = format!(
+                "rendered:{}:{mode:?}",
+                path.file_name().unwrap().to_string_lossy()
+            );
+            RenderResult {
+                content: Text::raw(body.clone()),
+                notices: vec!["bounded fallback notice".into()],
+                source: Some(vec![body]),
+            }
+        }
+    }
+
+    let dir = TempDir::new();
+    let path = dir.path().join("a.rs");
+    std::fs::write(&path, "fn main() {}\n").unwrap();
+    let components = Components {
+        providers: Box::new(|_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(CompleteContent),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+    await_contains(&mut ctrl, "rendered:a.rs:SyntaxContent");
+
+    let document = ctrl
+        .active_document()
+        .expect("a settled file render is one complete preview document");
+    assert_eq!(flatten(document.content()), "rendered:a.rs:SyntaxContent");
+    assert_eq!(document.notices(), ["bounded fallback notice"]);
+    assert_eq!(
+        document.source(),
+        Some(["rendered:a.rs:SyntaxContent".to_string()].as_slice())
+    );
+    assert_eq!(document.presentation().view_mode(), ViewMode::SyntaxContent);
+    assert!(!document.presentation().wrap());
+    assert!(!document.presentation().pad_left());
+    assert_eq!(document.origin().root(), dir.path());
+    assert_eq!(document.origin().branch(), &BranchState::Detached);
+    assert_eq!(document.origin().absolute_path(), path);
+    assert_eq!(document.origin().root_relative_path(), Path::new("a.rs"));
+}
+
+#[test]
+fn pinning_while_the_new_selection_is_rendering_rejects_without_capturing_it() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "1\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "2\n").unwrap();
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(SlowContent {
+                delay: Duration::from_millis(80),
+            }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+    await_contains(&mut ctrl, "rendered:a.rs");
+    ctrl.pin_active_preview();
+    let original = ctrl
+        .view_state()
+        .pinned
+        .expect("settled initial selection was pinned")
+        .origin
+        .expect("pin retains initial identity");
+
+    ctrl.handle(Intent::NavDown);
+    assert!(
+        ctrl.view_state().active.rendering,
+        "b.rs render is in flight"
+    );
+    assert!(ctrl.pin_active_preview().redraw);
+    assert_eq!(
+        ctrl.action_notice(),
+        Some("Cannot pin while preview is rendering")
+    );
+    assert_eq!(
+        ctrl.view_state()
+            .pinned
+            .expect("rejection keeps existing pin")
+            .origin,
+        Some(original)
+    );
+}
+
+#[test]
+fn a_select_intent_does_not_block_on_a_slow_render_and_content_arrives_later() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "1\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "2\n").unwrap();
+
+    let delay = Duration::from_millis(150);
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(SlowContent { delay }), // `delay` is Copy → fresh each call
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+
+    // A select intent must return far faster than the render takes — it only dispatches.
+    let start = Instant::now();
+    let fx = ctrl.handle(Intent::NavDown);
+    let handle_took = start.elapsed();
+    assert!(
+        fx.redraw,
+        "the select still asks for a redraw (stale content shown meanwhile)"
+    );
+    // Non-blocking proof: had handle() waited for the render it would take at least `delay`
+    // (the worker's sleep). The dispatch is an in-process channel send (sub-millisecond), so
+    // a comfortable margin below `delay` is a robust, non-flaky bound.
+    assert!(
+        handle_took < delay,
+        "handle() must not block on the slow render (took {handle_took:?}, render is {delay:?})"
+    );
+    // The fresh content has not arrived yet — proof the render is off-thread (AC-23).
+    assert!(
+        !flatten(ctrl.content()).contains("b.rs"),
+        "selected file's content must not be ready synchronously"
+    );
+
+    // Drain results until the latest selection's content arrives as a later effect.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut redrew = false;
+    loop {
+        if let Some(p) = ctrl.poll() {
+            redrew |= p.redraw;
+        }
+        if flatten(ctrl.content()).contains("b.rs") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "rendered content never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(redrew, "the arriving content signalled a redraw via poll()");
+    assert_eq!(
+        flatten(ctrl.content()),
+        "rendered:b.rs",
+        "the selected file rendered"
+    );
+}
+
+#[test]
+fn full_diff_mode_asks_git_for_whole_file_context() {
+    // PR2 (AC-23 path): cycling a changed file to FullDiff dispatches a render whose worker
+    // reads the diff with full_context=true — so the whole file (not just hunks) is diffed.
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("c.rs"), "fn main() {}\n").unwrap();
+    let mut changed = BTreeMap::new();
+    changed.insert(PathBuf::from("c.rs"), Status::Modified);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let git: Arc<dyn GitService> = Arc::new(RecordingGit {
+        changed,
+        diff_full_calls: calls.clone(),
+    });
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::clone(&git),
+            content: Box::new(SlowContent {
+                delay: Duration::from_millis(0),
+            }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), true),
+        Baseline::Head,
+        components,
+    );
+
+    // The changed file defaults to the compact Diff; one cycle advances to FullDiff, which
+    // dispatches a render whose worker requests a full-context diff.
+    ctrl.handle(Intent::CycleView);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if calls.lock().unwrap().iter().any(|&full| full) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the worker never requested a full-context diff"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        calls.lock().unwrap().contains(&true),
+        "FullDiff mode must ask git for whole-file context (full_context=true)"
+    );
+}
+
+#[test]
+fn a_superseded_render_does_not_overwrite_a_newer_selection() {
+    // Rapid navigation: an earlier file's slow render must not clobber the content of the
+    // file the user has since moved to (stale results are dropped by sequence).
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "1\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "2\n").unwrap();
+    std::fs::write(dir.path().join("c.rs"), "3\n").unwrap();
+
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(SlowContent {
+                delay: Duration::from_millis(80),
+            }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+
+    // Fire several selections back-to-back; only the last (c.rs) should win.
+    ctrl.handle(Intent::NavDown); // b.rs
+    ctrl.handle(Intent::NavDown); // c.rs
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()) == "rendered:c.rs" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "final selection never rendered");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // No sleep, and none needed: renders run on ONE worker thread (`Controller::spawn_worker`) that
+    // takes jobs in order and collapses a backlog, so c.rs's result having landed means every
+    // earlier job already completed or was collapsed away. Nothing can arrive afterwards.
+    ctrl.poll();
+    assert_eq!(
+        flatten(ctrl.content()),
+        "rendered:c.rs",
+        "a superseded render must not overwrite the newer selection"
+    );
+    let document = ctrl
+        .active_document()
+        .expect("the latest settled file remains the active document");
+    assert_eq!(
+        document.origin().root_relative_path(),
+        Path::new("c.rs"),
+        "a stale result cannot replace the active document's captured identity"
+    );
+}
+
+#[test]
+fn a_panicking_renderer_is_contained_and_the_worker_survives() {
+    // AC-23 resilience: a renderer panic must not kill the worker (rendering would stop
+    // forever) nor crash the app. (The deliberate panic prints to stderr; that is expected.)
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "1\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "2\n").unwrap();
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(PanicOnContent { panic_file: "b.rs" }), // `&'static str` is Copy
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+
+    // Select b.rs → its render() panics; the worker must catch it and surface a placeholder.
+    ctrl.handle(Intent::NavDown); // b.rs
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()).contains("[content unavailable: renderer error]") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the contained-panic placeholder never arrived (the worker likely died)"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Now select a.rs → a NORMAL render. Its DISTINCT content can only arrive if the worker
+    // survived the earlier panic — a dead worker would leave the placeholder showing forever.
+    // This (not the placeholder, which was already on screen) is what proves survival.
+    ctrl.handle(Intent::NavUp); // a.rs renders normally
+    let deadline2 = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()) == "rendered:a.rs" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline2,
+            "the worker did not survive the panic (the post-panic render never arrived)"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// while an off-thread render for a newly-selected file is in flight, the content pane
+/// must show a loading placeholder (NOT the previous file's body), and the content title must NOT
+/// jump to the new file before its body arrives — title and body switch together when the render
+/// result lands. A superseded render result (user moved on) must not overwrite the pane.
+#[test]
+fn a_slow_render_shows_a_loading_placeholder_and_switches_title_with_body() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "1\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "2\n").unwrap();
+    std::fs::write(dir.path().join("c.rs"), "3\n").unwrap();
+
+    let delay = Duration::from_millis(120);
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(SlowContent { delay }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+
+    // Land the initial render for a.rs so a real (non-placeholder) title + body are on screen,
+    // giving the loading-state assertion below a meaningful "previous file" to compare against.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()) == "rendered:a.rs" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "initial render never landed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Precondition: a.rs is the displayed file — its name is the content title.
+    assert_eq!(
+        ctrl.view_state().active.title.as_deref(),
+        Some("a.rs"),
+        "precondition: a.rs content landed, title is a.rs"
+    );
+
+    // Select b.rs — dispatch_render fires. While the render is in flight:
+    //   - the body must be the loading placeholder (NOT a.rs's "rendered:a.rs"), and
+    //   - the title must still be a.rs (NOT b.rs) — title + body switch together on landing.
+    let start = Instant::now();
+    let fx = ctrl.handle(Intent::NavDown);
+    let handle_took = start.elapsed();
+    assert!(
+        fx.redraw,
+        "the select asks for a redraw (loading state needs a repaint)"
+    );
+    assert!(
+        handle_took < delay,
+        "handle() must not block on the slow render (took {handle_took:?}, render is {delay:?})"
+    );
+    // (a) The body is the loading placeholder — the previous file's content is gone.
+    assert_eq!(
+        flatten(ctrl.content()),
+        LOADING_PLACEHOLDER,
+        "while a render is in flight the pane shows the loading placeholder, not the previous \
+         file's body"
+    );
+    // (b) The title has NOT jumped to b.rs ahead of its body — it still names the displayed
+    //     content's file (a.rs).
+    assert_eq!(
+        ctrl.view_state().active.title.as_deref(),
+        Some("a.rs"),
+        "the content title does not update ahead of the body — it stays on the displayed file \
+         (a.rs) until b.rs's render lands"
+    );
+
+    // Drain poll until b.rs's render lands. The body and the title switch together.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(p) = ctrl.poll() {
+            assert!(p.redraw, "the landing render signals a redraw");
+        }
+        if flatten(ctrl.content()) == "rendered:b.rs" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "b.rs render never landed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        flatten(ctrl.content()),
+        "rendered:b.rs",
+        "the selected file's rendered content arrived"
+    );
+    assert_eq!(
+        ctrl.view_state().active.title.as_deref(),
+        Some("b.rs"),
+        "the title switched to b.rs together with its body"
+    );
+}
+
+/// the content-pane left gap (`content_pad_left`) keys off the DISPLAYED content, not the tree
+/// cursor — the same lockstep the title obeys. Selecting a markdown file while a code file is shown
+/// must NOT flip the gap on before the markdown body lands, or the gap would jump ahead of the body
+/// during an async render (the exact bug the `content_path`-keyed design avoids).
+#[test]
+fn the_left_gap_follows_the_displayed_file_not_the_selection_during_a_slow_render() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "fn main() {}\n").unwrap(); // code → no gap
+    std::fs::write(dir.path().join("b.md"), "# hi\n").unwrap(); // markdown → gap
+
+    let delay = Duration::from_millis(120);
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(SlowContent { delay }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+
+    // Land a.rs (code): no gap.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()) == "rendered:a.rs" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "initial a.rs render never landed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        !ctrl.view_state().active.pad_left,
+        "precondition: the displayed code file has no gap"
+    );
+
+    // Select b.md (markdown). Its render is in flight: the gap must STAY OFF (it follows the still-
+    // displayed a.rs), exactly as the title stays on a.rs — never flipping to b.md's mode early.
+    ctrl.handle(Intent::NavDown);
+    assert_eq!(
+        flatten(ctrl.content()),
+        LOADING_PLACEHOLDER,
+        "precondition: b.md's render is in flight"
+    );
+    assert!(
+        !ctrl.view_state().active.pad_left,
+        "the gap does not flip on ahead of the body — it tracks the displayed a.rs, not selected b.md"
+    );
+
+    // b.md's body lands: now the gap turns on, in lockstep with the body/title.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()) == "rendered:b.md" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "b.md render never landed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        ctrl.view_state().active.pad_left,
+        "once the markdown body lands, the gap is on"
+    );
+}
+
+/// a superseded render result (the user navigated on before it landed) must not
+/// overwrite the loading placeholder nor the current pane — it's dropped by the seq guard in
+/// `poll`. Two back-to-back selects leave only the LATEST file's render eligible to land.
+#[test]
+fn a_superseded_render_does_not_overwrite_the_loading_placeholder_nor_the_pane() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "1\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "2\n").unwrap();
+    std::fs::write(dir.path().join("c.rs"), "3\n").unwrap();
+
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(SlowContent {
+                delay: Duration::from_millis(80),
+            }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+
+    // Land the initial render for a.rs first (real content on screen).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()) == "rendered:a.rs" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "initial render never landed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Rapid back-to-back navigation: a.rs → b.rs → c.rs. Each dispatch bumps `latest_seq`, so
+    // b.rs's render is superseded the moment c.rs is selected — its result must be dropped by
+    // `poll` (never applied), leaving only c.rs eligible to land.
+    ctrl.handle(Intent::NavDown); // b.rs (loading placeholder showing; b.rs render in flight)
+    assert_eq!(
+        flatten(ctrl.content()),
+        LOADING_PLACEHOLDER,
+        "after selecting b.rs the pane shows the loading placeholder"
+    );
+    ctrl.handle(Intent::NavDown); // c.rs (supersedes b.rs; loading placeholder still showing)
+    assert_eq!(
+        flatten(ctrl.content()),
+        LOADING_PLACEHOLDER,
+        "after selecting c.rs the pane still shows the loading placeholder (b.rs's render was \
+         superseded, not applied)"
+    );
+
+    // Only c.rs's render may land. Give any stale (b.rs) result a chance to wrongly land, then
+    // re-check that c.rs is the displayed content.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()) == "rendered:c.rs" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "c.rs render never landed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // No sleep: the single ordered worker means c.rs landing implies b.rs's job already completed
+    // or was collapsed, so no stale result can arrive after this point.
+    //
+    // Scope, so this is not over-trusted: it does NOT prove `poll`'s `seq == latest_seq` guard.
+    // Removing that guard does not fail it, because the polling loop above drains b.rs's earlier
+    // result while waiting for c.rs. The guard is proved separately, by forcing the ordering with a
+    // gated renderer, in `a_result_superseded_before_it_lands_is_dropped_by_poll`. This stays an
+    // end-to-end sanity check of the happy path.
+    ctrl.poll();
+    assert_eq!(
+        flatten(ctrl.content()),
+        "rendered:c.rs",
+        "a superseded render (b.rs) must not overwrite the newer selection (c.rs)"
+    );
+}
+
+// ---- content-pane resize → markdown reflow (the table fix) --------------------------------
+
+/// A content provider that records the wrap `width` handed to every `render_at_width` call and
+/// returns `lines` short lines, the first of which encodes that width (`w=<width>:<name>`). It lets
+/// a test observe (a) that a content-pane resize threads the new pane width into the render, and
+/// (b) that a reflow preserves view state — the body has enough lines to scroll and carries a
+/// stable `lineN` token to search for.
+struct WidthProbe {
+    widths: Arc<Mutex<Vec<Option<u16>>>>,
+    lines: usize,
+}
+impl WidthProbe {
+    fn body(&self, width: Option<u16>, name: &str) -> RenderResult {
+        let mut s = format!("w={width:?}:{name}");
+        for i in 1..self.lines {
+            s.push_str(&format!("\nline{i}"));
+        }
+        RenderResult {
+            content: Text::raw(s),
+            notices: Vec::new(),
+            source: None,
+        }
+    }
+}
+impl ContentProvider for WidthProbe {
+    fn render(&self, path: &Path, mode: ViewMode, raw_diff: Option<&str>) -> RenderResult {
+        self.render_at_width(path, mode, raw_diff, None, None, DiffRenderMode::default())
+    }
+    fn render_at_width(
+        &self,
+        path: &Path,
+        _mode: ViewMode,
+        _raw_diff: Option<&str>,
+        width: Option<u16>,
+        _pane_width: Option<u16>,
+        _diff_render_mode: DiffRenderMode,
+    ) -> RenderResult {
+        self.widths.lock().unwrap().push(width);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        self.body(width, &name)
+    }
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// Spin `poll()` until the content pane contains `marker` (or the deadline trips).
+fn await_contains(ctrl: &mut Controller, marker: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()).contains(marker) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "content never contained {marker:?}; was {:?}",
+            flatten(ctrl.content())
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn width_probe_components(widths: Arc<Mutex<Vec<Option<u16>>>>, lines: usize) -> Components {
+    Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(WidthProbe {
+                widths: Arc::clone(&widths),
+                lines,
+            }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    }
+}
+
+/// The core of the table fix: a content-pane *width* change re-renders rendered markdown at the new
+/// pane width (so glow lays out tables to fit), while a *height*-only change does not (glow's layout
+/// does not depend on height — re-rendering would be wasted work and would flash the pane).
+#[test]
+fn a_width_change_reflows_markdown_at_the_new_width_but_a_height_change_does_not() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("doc.md"), "# hi\n").unwrap();
+    let widths = Arc::new(Mutex::new(Vec::new()));
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        width_probe_components(Arc::clone(&widths), 5),
+    );
+
+    // The initial render happens before any draw measured the pane → width unknown (None).
+    await_contains(&mut ctrl, "w=None:doc.md");
+
+    // A width change reflows markdown at the new pane width.
+    ctrl.set_content_viewport(50, 10);
+    await_contains(&mut ctrl, "w=Some(50):doc.md");
+    assert!(
+        widths.lock().unwrap().contains(&Some(50)),
+        "a resize must thread the new pane width into the markdown render: {:?}",
+        widths.lock().unwrap()
+    );
+
+    // A height-only change (same width) must NOT reflow — no further render is dispatched.
+    // `render_seq` is bumped synchronously inside dispatch, BEFORE the worker spawns, so an
+    // unchanged seq proves the absence outright; the delegate count is corroboration, not the
+    // oracle (it lags the dispatch by a thread hop, so on its own it would pass vacuously).
+    let before = widths.lock().unwrap().len();
+    let seq_before = ctrl.render_seq();
+    ctrl.set_content_viewport(50, 14);
+    assert_eq!(
+        ctrl.render_seq(),
+        seq_before,
+        "a height-only change must not dispatch a re-render"
+    );
+    ctrl.poll();
+    assert_eq!(
+        widths.lock().unwrap().len(),
+        before,
+        "a height-only change must not re-render markdown"
+    );
+}
+
+/// A width reflow is not a selection change: it must preserve the user's scroll position (a
+/// split-bar drag must not yank the pane to the top) and recompute — rather than drop — a committed
+/// search (a resize must not silently clear the active highlighting).
+#[test]
+fn a_width_reflow_preserves_scroll_and_recomputes_a_committed_search() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("doc.md"), "# hi\n").unwrap();
+    let widths = Arc::new(Mutex::new(Vec::new()));
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        width_probe_components(Arc::clone(&widths), 50), // 50 lines → scrollable
+    );
+    await_contains(&mut ctrl, "w=None:doc.md");
+
+    // Measure the pane (width 40, height 10) and land that reflow.
+    ctrl.set_content_viewport(40, 10);
+    await_contains(&mut ctrl, "w=Some(40):doc.md");
+
+    // Commit a search for a token present in every render, then scroll away from the top.
+    ctrl.handle(Intent::OpenSearch);
+    for c in "line5".chars() {
+        ctrl.handle_prompt_key(key(KeyCode::Char(c)));
+    }
+    ctrl.handle_prompt_key(key(KeyCode::Enter));
+    assert!(
+        ctrl.search()
+            .map(|s| !s.matches.is_empty())
+            .unwrap_or(false),
+        "precondition: a committed search with matches"
+    );
+    ctrl.scroll_to_line(20);
+    let scrolled = ctrl.content_scroll();
+    assert!(scrolled > 0, "precondition: scrolled away from the top");
+    let before_document = ctrl.active_document().unwrap().clone();
+    let before_search = ctrl.search().cloned();
+
+    // Resize narrower (a width change) → reflow. Scroll and the committed search must survive.
+    ctrl.set_content_viewport(30, 10);
+    await_contains(&mut ctrl, "w=Some(30):doc.md");
+    assert_eq!(
+        ctrl.content_scroll(),
+        scrolled,
+        "a width reflow must preserve the scroll position, not reset to the top"
+    );
+    let search = ctrl
+        .search()
+        .expect("a committed search must survive a width reflow (recomputed, not dropped)");
+    assert_eq!(search.query, "line5", "the committed query is unchanged");
+    assert!(
+        !search.matches.is_empty(),
+        "the search is recomputed against the reflowed content"
+    );
+    let after_document = ctrl.active_document().unwrap();
+    assert_ne!(
+        after_document.content(),
+        before_document.content(),
+        "the reflow replaces the active document's rendered body"
+    );
+    assert_eq!(
+        after_document.origin(),
+        before_document.origin(),
+        "a width reflow retains the render job's captured file identity"
+    );
+    assert_eq!(
+        ctrl.search().map(|state| state.query.as_str()),
+        before_search.as_ref().map(|state| state.query.as_str()),
+        "the active interaction's committed query survives document replacement"
+    );
+}
+
+/// A width reflow lands for the ACTIVE preview even while a Search prompt is open on the PINNED
+/// preview, and the active side's committed search must still be recomputed against the reflowed
+/// body. `refresh_search` routes by `prompt_target`, so a pinned prompt speaks only for the frozen
+/// pinned snapshot; taking that branch for an active reflow left the active matches computed against
+/// the pre-reflow rendered lines (wrong highlights, `n`/`N` jumping to stale rows).
+///
+/// The ordering is forced, not raced: `set_content_viewport` dispatches the reflow synchronously,
+/// the pinned prompt is opened before any `poll`, and only then is the result drained — so the
+/// result provably lands with the pinned prompt open.
+#[test]
+fn a_width_reflow_recomputes_the_active_search_while_a_pinned_search_prompt_is_open() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("doc.md"), "# hi\n").unwrap();
+    let widths = Arc::new(Mutex::new(Vec::new()));
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        width_probe_components(Arc::clone(&widths), 50),
+    );
+    await_contains(&mut ctrl, "w=None:doc.md");
+    ctrl.set_content_viewport(40, 10);
+    await_contains(&mut ctrl, "w=Some(40):doc.md");
+
+    // Pin the settled active preview, then commit an ACTIVE search for a token that exists only in
+    // the width-40 body, so a recompute is observably different from carrying the stale match over.
+    ctrl.pin_active_preview();
+    ctrl.handle(Intent::OpenSearch);
+    for c in "Some(40)".chars() {
+        ctrl.handle_prompt_key(key(KeyCode::Char(c)));
+    }
+    ctrl.handle_prompt_key(key(KeyCode::Enter));
+    assert_eq!(
+        ctrl.search().map(|s| s.matches.len()),
+        Some(1),
+        "precondition: the committed active search matches the width-40 body once"
+    );
+
+    // Dispatch the reflow, THEN open a Search prompt on the pinned preview, and only then drain.
+    ctrl.set_content_viewport(30, 10);
+    // Cycle the focus ring (Tree → Content → Pinned) rather than assuming where a committed search
+    // left it; the ring is bounded, so a full lap proves the pinned region is focusable at all.
+    for _ in 0..3 {
+        if ctrl.focus() == Focus::Pinned {
+            break;
+        }
+        ctrl.handle(Intent::ToggleFocus);
+    }
+    assert_eq!(
+        ctrl.focus(),
+        Focus::Pinned,
+        "precondition: focus moved to the pinned preview"
+    );
+    ctrl.handle(Intent::OpenSearch);
+    for c in "line".chars() {
+        ctrl.handle_prompt_key(key(KeyCode::Char(c)));
+    }
+    await_contains(&mut ctrl, "w=Some(30):doc.md");
+
+    let active = ctrl
+        .active_interaction()
+        .search
+        .as_ref()
+        .expect("the active committed search survives the reflow");
+    assert_eq!(active.query, "Some(40)", "the active query is untouched");
+    assert!(
+        active.matches.is_empty(),
+        "the active search must be recomputed against the reflowed body, not left pointing at \
+         pre-reflow rendered lines: {:?}",
+        active.matches
+    );
+}
+
+/// A resize only reflows rendered markdown — a non-markdown view (code / plain text) is
+/// width-independent here (it h-scrolls, and its delegate manages its own width), so a width change
+/// must not re-render it.
+#[test]
+fn a_width_change_does_not_reflow_non_markdown() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "fn main() {}\n").unwrap();
+    let widths = Arc::new(Mutex::new(Vec::new()));
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        width_probe_components(Arc::clone(&widths), 5),
+    );
+    await_contains(&mut ctrl, "w=None:a.rs");
+
+    let before = widths.lock().unwrap().len();
+    let seq_before = ctrl.render_seq();
+    ctrl.set_content_viewport(50, 10); // width change, but the selection is code, not markdown
+    // Synchronous proof of absence; see the height-only case above for why the count alone is not
+    // the oracle.
+    assert_eq!(
+        ctrl.render_seq(),
+        seq_before,
+        "a resize must not dispatch a re-render for a width-independent view"
+    );
+    ctrl.poll();
+    assert_eq!(
+        widths.lock().unwrap().len(),
+        before,
+        "a resize must not re-render a non-markdown view"
+    );
+}
+
+/// `w` flips the wrap width handed to glow: fit-to-pane (`Some(width)`, ellipsized table) when
+/// wrapped, natural width (`None` → glow's base `-w 0`, full table + horizontal scroll) when
+/// unwrapped. Toggling re-renders markdown (preserving view state) rather than only re-laying it out
+/// in the Presenter, because the two views come from different glow invocations.
+#[test]
+fn w_flips_the_markdown_wrap_width_between_fit_and_natural() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("doc.md"), "# hi\n").unwrap();
+    let widths = Arc::new(Mutex::new(Vec::new()));
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        width_probe_components(Arc::clone(&widths), 5),
+    );
+    await_contains(&mut ctrl, "w=None:doc.md"); // initial: pane not measured yet
+
+    ctrl.set_content_viewport(40, 10); // fit view (wrapped default) → glow gets the pane width
+    await_contains(&mut ctrl, "w=Some(40):doc.md");
+
+    ctrl.handle(Intent::ToggleWrap); // → wide/unwrapped → glow gets no width (natural `-w 0`)
+    await_contains(&mut ctrl, "w=None:doc.md");
+
+    ctrl.handle(Intent::ToggleWrap); // → fit again → glow gets the pane width once more
+    await_contains(&mut ctrl, "w=Some(40):doc.md");
+}
+
+// ---- advisory test-coverage backfill (empanel round 1) ---------------------------------------
+
+/// `toggle_wrap` unconditionally calls `rerender_markdown_reflow`, which is a no-op for a
+/// non-markdown selection (the inner mode-guard returns early). Guard against a regression that
+/// drops that guard: toggling `w` on a code file must dispatch NO render.
+#[test]
+fn toggle_wrap_on_a_code_file_dispatches_no_render() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("a.rs"), "fn main() {}\n").unwrap();
+    let widths = Arc::new(Mutex::new(Vec::new()));
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        width_probe_components(Arc::clone(&widths), 5),
+    );
+    await_contains(&mut ctrl, "w=None:a.rs");
+    ctrl.set_content_viewport(50, 10); // code view is width-independent → no reflow
+    let before = widths.lock().unwrap().len();
+    let seq_before = ctrl.render_seq();
+    ctrl.handle(Intent::ToggleWrap); // toggle wrap on a code file
+    // Synchronous proof of absence: the seq is bumped inside dispatch before the worker spawns.
+    assert_eq!(
+        ctrl.render_seq(),
+        seq_before,
+        "toggling wrap on a code file must not dispatch a render"
+    );
+    ctrl.poll();
+    assert_eq!(
+        widths.lock().unwrap().len(),
+        before,
+        "and no delegate call may land afterwards"
+    );
+}
+
+/// The worker now calls `render_at_width`, so every non-markdown test double relies on the trait's
+/// DEFAULT `render_at_width` forwarding to `render` and ignoring the width. Assert that contract
+/// directly on a stub that implements only `render`.
+#[test]
+fn render_at_width_default_impl_forwards_to_render_ignoring_width() {
+    struct DefaultStub;
+    impl ContentProvider for DefaultStub {
+        fn render(&self, path: &Path, _mode: ViewMode, raw_diff: Option<&str>) -> RenderResult {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            RenderResult {
+                content: Text::raw(format!("r:{name}:{}", raw_diff.unwrap_or("-"))),
+                notices: Vec::new(),
+                source: None,
+            }
+        }
+    }
+    let s = DefaultStub;
+    let p = Path::new("/x/a.rs");
+    let base = s.render(p, ViewMode::SyntaxContent, Some("d"));
+    let widthed = s.render_at_width(
+        p,
+        ViewMode::SyntaxContent,
+        Some("d"),
+        Some(42),
+        None,
+        DiffRenderMode::default(),
+    );
+    assert_eq!(
+        flatten(&base.content),
+        flatten(&widthed.content),
+        "the default render_at_width ignores the width and forwards to render"
+    );
+}
+
+/// A content provider whose number of `match` lines depends on the wrap width it is handed: the
+/// fit (wide) render carries 8, a narrow one carries 2. A resize that narrows the pane therefore
+/// SHRINKS the committed-search match count, exercising `recompute_committed_search`'s clamp of the
+/// selected ordinal (`current.min(len-1)`) — the path the reflow test with identical tokens can't hit.
+struct WidthDependentMatches;
+impl ContentProvider for WidthDependentMatches {
+    fn render(&self, path: &Path, mode: ViewMode, raw_diff: Option<&str>) -> RenderResult {
+        self.render_at_width(path, mode, raw_diff, None, None, DiffRenderMode::default())
+    }
+    fn render_at_width(
+        &self,
+        _path: &Path,
+        _mode: ViewMode,
+        _raw_diff: Option<&str>,
+        width: Option<u16>,
+        _pane_width: Option<u16>,
+        _diff_render_mode: DiffRenderMode,
+    ) -> RenderResult {
+        let n = match width {
+            Some(w) if w >= 40 => 8,
+            _ => 2,
+        };
+        let mut s = format!("header n={n}");
+        for _ in 0..n {
+            s.push_str("\nmatch here");
+        }
+        RenderResult {
+            content: Text::raw(s),
+            notices: Vec::new(),
+            source: None,
+        }
+    }
+}
+
+#[test]
+fn a_committed_search_ordinal_is_clamped_when_a_reflow_shrinks_the_match_count() {
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("doc.md"), "# hi\n").unwrap();
+    let components = Components {
+        providers: Box::new(|_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(WidthDependentMatches),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+    await_contains(&mut ctrl, "n=2"); // initial render (pane not measured → narrow branch)
+
+    // Measure a wide pane → fit reflow → 8 match lines.
+    ctrl.set_content_viewport(50, 20);
+    await_contains(&mut ctrl, "n=8");
+
+    // Commit a search that matches all 8 lines, then advance to the LAST match (ordinal 7).
+    ctrl.handle(Intent::OpenSearch);
+    for c in "match".chars() {
+        ctrl.handle_prompt_key(key(KeyCode::Char(c)));
+    }
+    ctrl.handle_prompt_key(key(KeyCode::Enter));
+    assert_eq!(
+        ctrl.search().map(|s| s.matches.len()),
+        Some(8),
+        "8 matches at the wide width"
+    );
+    for _ in 0..7 {
+        ctrl.handle(Intent::NextMatch);
+    }
+    assert_eq!(
+        ctrl.search().map(|s| s.current),
+        Some(7),
+        "advanced to the last match"
+    );
+
+    // Narrow the pane → reflow to 2 match lines → recompute must clamp the ordinal (7 → 1), never
+    // leaving `current` pointing past the end (which navigation would index out of bounds).
+    ctrl.set_content_viewport(30, 20);
+    await_contains(&mut ctrl, "n=2");
+    let s = ctrl
+        .search()
+        .expect("the committed search survives the reflow");
+    assert_eq!(
+        s.matches.len(),
+        2,
+        "the match count shrank on the narrower reflow"
+    );
+    assert_eq!(
+        s.current, 1,
+        "the ordinal is clamped to the last valid match (no out-of-bounds)"
+    );
+    // And navigation on the clamped state does not panic.
+    ctrl.handle(Intent::NextMatch);
+}
+
+#[test]
+fn status_mode_forces_working_tree_file_diff() {
+    // Entering `d` on a status file must ask git.diff with Baseline::Head (working tree),
+    // even if the session baseline is Base.
+    let dir = TempDir::new();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "a\n").unwrap();
+
+    let mut status = BTreeMap::new();
+    status.insert(PathBuf::from("src/a.rs"), Status::Modified);
+    let file_diffs = Arc::new(Mutex::new(Vec::new()));
+    let dir_diffs = Arc::new(Mutex::new(Vec::new()));
+    let git: Arc<dyn GitService> = Arc::new(StatusModeGit {
+        status,
+        file_diffs: file_diffs.clone(),
+        dir_diffs: dir_diffs.clone(),
+    });
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::clone(&git),
+            content: Box::new(EchoDiffContent),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), true),
+        Baseline::Base, // session baseline is Base; status mode must still force Head
+        components,
+    );
+
+    ctrl.handle(Intent::ToggleStatusMode);
+    assert!(ctrl.status_mode());
+
+    // Synthetic status tree expands ancestor dirs; land on the status file itself.
+    let nodes = ctrl.tree().visible_nodes();
+    let file_idx = nodes
+        .iter()
+        .position(|n| n.path.ends_with("a.rs"))
+        .expect("status file should be visible in status mode");
+    while ctrl.tree().cursor() != file_idx {
+        if ctrl.tree().cursor() < file_idx {
+            ctrl.handle(Intent::NavDown);
+        } else {
+            ctrl.handle(Intent::NavUp);
+        }
+    }
+
+    // Wait for a file-diff call under status mode.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if !file_diffs.lock().unwrap().is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "status mode never requested a file working-tree diff"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let calls = file_diffs.lock().unwrap().clone();
+    assert!(
+        calls
+            .iter()
+            .any(|(p, b)| p == Path::new("src/a.rs") && *b == Baseline::Head),
+        "status mode must diff the file against Head (working tree), got {calls:?}"
+    );
+    assert_eq!(
+        ctrl.selected_view_mode(),
+        Some(ViewMode::Diff),
+        "status mode forces Diff view"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(fx) = ctrl.poll() {
+            let _ = fx;
+        }
+        if flatten(ctrl.content()).contains("FILEDIFF:src/a.rs") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "status-mode file diff content never arrived: {}",
+            flatten(ctrl.content())
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A recording log of `(path, baseline)` for each `GitService::diff` call (a `StatusModeGit`
+/// recorder), shared between the stub and the test.
+type DiffLog = Arc<Mutex<Vec<(PathBuf, Baseline)>>>;
+
+/// Build a status-mode controller (session baseline = Base) with one modified file `src/a.rs`
+/// selected, wired to a `StatusModeGit` whose `file_diffs` log records every diff baseline. Waits
+/// until the first working-tree file diff is requested. The returned `TempDir` must outlive the
+/// controller.
+fn status_mode_ctrl_on_base() -> (Controller, DiffLog, TempDir) {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "a\n").unwrap();
+    let mut status = BTreeMap::new();
+    status.insert(PathBuf::from("src/a.rs"), Status::Modified);
+    let file_diffs = Arc::new(Mutex::new(Vec::new()));
+    let git: Arc<dyn GitService> = Arc::new(StatusModeGit {
+        status,
+        file_diffs: file_diffs.clone(),
+        dir_diffs: Arc::new(Mutex::new(Vec::new())),
+    });
+    let components = Components {
+        providers: Box::new(move |_r| RootProviders {
+            git: Arc::clone(&git),
+            content: Box::new(EchoDiffContent),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), true),
+        Baseline::Base, // feature-branch baseline: status mode must still force Head
+        components,
+    );
+    ctrl.handle(Intent::ToggleStatusMode);
+    let nodes = ctrl.tree().visible_nodes();
+    let file_idx = nodes
+        .iter()
+        .position(|n| n.path.ends_with("a.rs"))
+        .expect("status file visible in status mode");
+    while ctrl.tree().cursor() != file_idx {
+        if ctrl.tree().cursor() < file_idx {
+            ctrl.handle(Intent::NavDown);
+        } else {
+            ctrl.handle(Intent::NavUp);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if !file_diffs.lock().unwrap().is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "status mode never requested a file diff"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (ctrl, file_diffs, dir)
+}
+
+/// Poll `ctrl` until `file_diffs` records a NEW call (its length exceeds `from`), or fail.
+fn wait_for_new_file_diff(
+    ctrl: &mut Controller,
+    file_diffs: &DiffLog,
+    from: usize,
+    what: &str,
+) -> Vec<(PathBuf, Baseline)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if file_diffs.lock().unwrap().len() > from {
+            return file_diffs.lock().unwrap().clone();
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn status_mode_resize_reflow_keeps_working_tree_baseline() {
+    // Regression (merge of the diff-presentation cycle into git-status mode): on a feature branch
+    // (session baseline Base), a RESIZE in status mode must re-render the file diff against Head
+    // (working tree). `dispatch_reflow` used to pass `self.baseline`, silently flipping the diff to
+    // the merge-base on a resize/wrap; it now forces Head like `dispatch_render`.
+    let (mut ctrl, file_diffs, _dir) = status_mode_ctrl_on_base();
+    let seen = file_diffs.lock().unwrap().len();
+    ctrl.set_content_viewport(40, 20); // width change → rerender_after_resize → dispatch_reflow
+    let calls = wait_for_new_file_diff(
+        &mut ctrl,
+        &file_diffs,
+        seen,
+        "a status-mode resize never re-rendered the diff",
+    );
+    assert!(
+        calls.iter().all(|(_, b)| *b == Baseline::Head),
+        "a status-mode reflow must stay on the working-tree Head baseline, got {calls:?}"
+    );
+    assert!(ctrl.status_mode(), "the resize must not leave status mode");
+}
+
+#[test]
+fn cycle_diff_render_in_status_mode_keeps_head_and_stays_in_mode() {
+    // Pressing `D` (diff presentation) while git-status mode (`d`) is active must re-render through
+    // the worker, keep the working-tree Head diff, and stay in status mode — the two coexist.
+    let (mut ctrl, file_diffs, _dir) = status_mode_ctrl_on_base();
+    let seen = file_diffs.lock().unwrap().len();
+    ctrl.handle(Intent::CycleDiffRender); // → side-by-side; re-renders
+    let calls = wait_for_new_file_diff(
+        &mut ctrl,
+        &file_diffs,
+        seen,
+        "cycling D in status mode never re-rendered",
+    );
+    assert!(ctrl.status_mode(), "cycling D must not leave status mode");
+    assert!(
+        calls.iter().all(|(_, b)| *b == Baseline::Head),
+        "D in status mode must keep the working-tree Head diff, got {calls:?}"
+    );
+}
+
+#[test]
+fn status_mode_directory_uses_diff_directory_with_head() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "a\n").unwrap();
+
+    let mut status = BTreeMap::new();
+    status.insert(PathBuf::from("src/a.rs"), Status::Modified);
+    let file_diffs = Arc::new(Mutex::new(Vec::new()));
+    let dir_diffs = Arc::new(Mutex::new(Vec::new()));
+    let git: Arc<dyn GitService> = Arc::new(StatusModeGit {
+        status,
+        file_diffs: file_diffs.clone(),
+        dir_diffs: dir_diffs.clone(),
+    });
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::clone(&git),
+            content: Box::new(EchoDiffContent),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), true),
+        Baseline::Base,
+        components,
+    );
+
+    ctrl.handle(Intent::ToggleStatusMode);
+    // In changed-only/status synthetic tree, directories are expanded ancestors of status files.
+    // Navigate to the `src` directory row if needed.
+    let nodes = ctrl.tree().visible_nodes();
+    let src_idx = nodes
+        .iter()
+        .position(|n| n.path.file_name().map(|f| f == "src").unwrap_or(false))
+        .expect("src dir should be visible in status mode");
+    // Move cursor to src (cursor 0 may already be root-relative first row).
+    while ctrl.tree().cursor() != src_idx {
+        if ctrl.tree().cursor() < src_idx {
+            ctrl.handle(Intent::NavDown);
+        } else {
+            ctrl.handle(Intent::NavUp);
+        }
+    }
+
+    // Wait for the directory diff's CONTENT to actually land, not merely for the worker to have
+    // been asked. Recording the `diff_directory` call happens on the worker thread; the result is
+    // applied only when `poll()` picks it up here — asserting the content immediately after the
+    // request races that hand-off. Mirror the file-diff wait loop above and poll until the src
+    // directory diff is on screen (which implies its call was made and applied).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ctrl.poll();
+        if flatten(ctrl.content()).contains("DIRDIFF:src") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "status-mode directory diff content never arrived: {}",
+            flatten(ctrl.content())
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let calls = dir_diffs.lock().unwrap().clone();
+    assert!(
+        calls
+            .iter()
+            .any(|(p, b)| p == Path::new("src") && *b == Baseline::Head),
+        "directory in status mode must call diff_directory(src, Head), got {calls:?}"
+    );
+}
+
+/// [`GatedContent`] with a scrollable body: 50 lines `L0`..`L49`, so a go-to-line jump has
+/// somewhere to land.
+struct GatedLines {
+    started_tx: mpsc::Sender<()>,
+    release_rx: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+impl ContentProvider for GatedLines {
+    fn render(&self, _path: &Path, _mode: ViewMode, _raw_diff: Option<&str>) -> RenderResult {
+        self.started_tx
+            .send(())
+            .expect("test observes render start");
+        self.release_rx
+            .lock()
+            .expect("release gate")
+            .recv()
+            .expect("test releases the render");
+        let body = (0..50).map(|i| format!("L{i}")).collect::<Vec<_>>();
+        RenderResult {
+            content: Text::raw(body.join("\n")),
+            notices: Vec::new(),
+            source: None,
+        }
+    }
+}
+
+/// #180: focus-gain reloads an edited preview, but must not supersede a render that carries a
+/// queued go-to-line jump — the jump is keyed to that render's seq and would be silently lost.
+/// The gate holds the go-to-line render open, so the focus-gain is forced to arrive while it is
+/// in flight (verified to fail with the guard in `preview_refresh` removed).
+#[test]
+fn focus_gained_defers_the_reload_while_a_go_to_line_render_is_in_flight() {
+    let dir = TempDir::new();
+    let file = dir.path().join("doc.md"); // rendered markdown, so `:` auto-switches and queues
+    std::fs::write(&file, "x\n").unwrap();
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(GatedLines {
+                started_tx: started_tx.clone(),
+                release_rx: Arc::clone(&release_rx),
+            }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+    // Release the held render and poll until its body (not the `Rendering…` placeholder) is up.
+    let land = |ctrl: &mut Controller, release_tx: &mpsc::Sender<()>| {
+        release_tx.send(()).expect("release");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !flatten(ctrl.content()).contains("L0") {
+            ctrl.poll();
+            assert!(Instant::now() < deadline, "render never landed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    started_rx.recv().expect("the launch render starts");
+    land(&mut ctrl, &release_tx);
+
+    // `:30` from rendered markdown: forces source view and queues the jump for THAT render.
+    ctrl.handle(Intent::OpenGoToLine);
+    ctrl.handle_prompt_key(key(KeyCode::Char('3')));
+    ctrl.handle_prompt_key(key(KeyCode::Char('0')));
+    ctrl.handle_prompt_key(key(KeyCode::Enter));
+    started_rx
+        .recv()
+        .expect("the go-to-line render is running, held by the gate");
+
+    std::fs::write(&file, "edited elsewhere\n").unwrap();
+    let seq = ctrl.render_seq();
+    ctrl.handle_focus_gained();
+    assert_eq!(
+        ctrl.render_seq(),
+        seq,
+        "the in-flight go-to-line render is not superseded"
+    );
+
+    land(&mut ctrl, &release_tx); // the go-to-line render lands
+    assert_ne!(
+        ctrl.view_state().active.scroll,
+        0,
+        "the queued jump applied"
+    );
+
+    // The edit is not forgotten: the next focus-gain, with nothing in flight, reloads.
+    ctrl.handle_focus_gained();
+    assert!(
+        ctrl.render_seq() > seq,
+        "the deferred reload happens next focus"
+    );
+    started_rx.recv().expect("the reload render starts");
+    release_tx.send(()).expect("release the reload");
+}
+
+/// The sibling of the go-to-line case: `L` pressed from a transformed view (rendered markdown)
+/// switches to source view and queues the line-select entry against THAT render's seq. A
+/// focus-gain while it is held in flight must not supersede it, or `L` silently never opens
+/// (verified to fail with the `pending_line_select` guard in `preview_refresh` removed).
+#[test]
+fn focus_gained_defers_the_reload_while_a_line_select_render_is_in_flight() {
+    let dir = TempDir::new();
+    let file = dir.path().join("doc.md");
+    std::fs::write(&file, "x\n").unwrap();
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let components = Components {
+        providers: Box::new(move |_resolved| RootProviders {
+            git: Arc::new(NoGit),
+            content: Box::new(GatedLines {
+                started_tx: started_tx.clone(),
+                release_rx: Arc::clone(&release_rx),
+            }),
+        }),
+        editor: Box::new(NoEditor),
+        clipboard: Box::new(common::RecordingClipboard::default()),
+        renderers: None,
+    };
+    let mut ctrl = Controller::new(
+        common::resolved(dir.path().to_path_buf(), false),
+        Baseline::Head,
+        components,
+    );
+    let land = |ctrl: &mut Controller, release_tx: &mpsc::Sender<()>| {
+        release_tx.send(()).expect("release");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !flatten(ctrl.content()).contains("L0") {
+            ctrl.poll();
+            assert!(Instant::now() < deadline, "render never landed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    started_rx.recv().expect("the launch render starts");
+    land(&mut ctrl, &release_tx);
+
+    ctrl.enter_line_select_at_top();
+    assert!(
+        !ctrl.line_select_active(),
+        "precondition: entry is queued, not open"
+    );
+    started_rx
+        .recv()
+        .expect("the line-select render is running, held by the gate");
+
+    std::fs::write(&file, "edited elsewhere\n").unwrap();
+    let seq = ctrl.render_seq();
+    ctrl.handle_focus_gained();
+    assert_eq!(
+        ctrl.render_seq(),
+        seq,
+        "the in-flight line-select render is not superseded"
+    );
+
+    land(&mut ctrl, &release_tx);
+    assert!(ctrl.line_select_active(), "the queued `L` opened");
+
+    // Closing the selection lets the deferred reload through on the next focus.
+    ctrl.exit_line_select();
+    ctrl.handle_focus_gained();
+    assert!(
+        ctrl.render_seq() > seq,
+        "the deferred reload happens next focus"
+    );
+    started_rx.recv().expect("the reload render starts");
+    release_tx.send(()).expect("release the reload");
+}

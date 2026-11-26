@@ -5,6 +5,10 @@ min_herdr_version = "0.9.3"
 description = "Orchestrator-led agent teams per space, with a live agent map in every tab"
 platforms = ["linux", "macos"]
 
+# Build the file viewer (viewer/, Rust) from Horchestra's own copy of its source.
+[[build]]
+command = ["/bin/sh", "viewer/build.sh"]
+
 # After a Herdr restart, wait for team agents to resume and repair them.
 [[startup]]
 command = ["python3", "team.py", "restore"]
@@ -70,3 +74,43 @@ command = ["python3", "zoom.py"]
 [[events]]
 on = "pane.agent_status_changed"
 command = ["python3", "team.py", "hook-status"]
+
+# The file viewer: Horchestra's copy of herdr-file-viewer (MIT, see viewer/LICENSE
+# and viewer/VENDORED.md). `horchestra-team view` and the map's `f` key open it.
+[[panes]]
+id = "file-viewer"
+title = "Files"
+placement = "split"
+command = ["./viewer/target/release/herdr-file-viewer"]
+
+[[panes]]
+id = "root-picker"
+title = "Open file viewer at"
+placement = "popup"
+width = "60%"
+height = 16
+command = ["./viewer/target/release/herdr-file-viewer", "--pick-root"]
+
+[[actions]]
+id = "open-file-viewer"
+title = "Open file viewer"
+description = "Open the git-aware file viewer in a split pane beside the current work."
+command = ["bash", "viewer/scripts/open-file-viewer.sh"]
+
+[[actions]]
+id = "open-file-viewer-tab"
+title = "Open file viewer (tab)"
+description = "Open the git-aware file viewer in its own tab (switch to it if already open)."
+command = ["bash", "viewer/scripts/open-file-viewer-tab.sh"]
+
+[[actions]]
+id = "open-file-viewer-at"
+title = "Open file viewer at…"
+description = "Ask for a directory in a popup, then open the file viewer there in a split pane."
+command = ["bash", "viewer/scripts/open-file-viewer-at.sh", "split"]
+
+[[actions]]
+id = "open-file-viewer-at-tab"
+title = "Open file viewer at… (tab)"
+description = "Ask for a directory in a popup, then open the file viewer there in a new tab."
+command = ["bash", "viewer/scripts/open-file-viewer-at.sh", "tab"]

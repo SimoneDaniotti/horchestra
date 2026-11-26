@@ -39,7 +39,10 @@ class BlockTest(unittest.TestCase):
         self.assertNotIn("herdr-file-viewer", new)
         new, _ = install.add_block(CONFIG, install.BINDINGS + install.VIEWER_BINDINGS)
         self.assertIn('key = "prefix+f"', new)
-        self.assertIn('command = "herdr-file-viewer.open-file-viewer-tab"', new)
+        self.assertIn('command = "horchestra.open-file-viewer-tab"', new)
+        old = CONFIG + '[[keys.command]]\nkey = "prefix+v"\ncommand = "herdr-file-viewer.open-file-viewer"\n'
+        new, _ = install.add_block(old, install.VIEWER_BINDINGS)
+        self.assertNotIn('command = "horchestra.open-file-viewer"', new)  # the old plugin's key still counts
 
     def test_commented_key_does_not_count(self):
         self.assertFalse(install.key_in_use('# key = "prefix+m"\n', "prefix+m"))
