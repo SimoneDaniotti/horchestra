@@ -72,11 +72,18 @@ restart) and suggests turning on notifications if they are off.
 
 ## Quick start
 
-In any space, open a tab and run:
+In any space, open a tab in the project folder and run:
 
 ```bash
-claude --agent orchestrator
+horchestra-team up
 ```
+
+It starts `claude --agent orchestrator` in that pane with Horchestra's launch
+args, which load the skills kit. Typed by hand, `claude --agent orchestrator`
+runs too, but without the kit `/grill-with-docs`, `/to-tickets` and `/retro`
+are unknown commands: `init` and `flow` warn about it, `cycle start`, `retro
+start` and `slash` refuse, and `horchestra-team respawn orchestrator` restarts
+it with the kit, keeping its conversation.
 
 Then tell it what you want, or just "set up the team". On its first turn it:
 

@@ -386,7 +386,7 @@ def main(argv):
         check_integrations(report)
         check_notifications(report)
         check_transcript_retention(report)
-        report("done. Start a team with `claude --agent orchestrator` inside a Herdr pane.")
+        report("done. Start a team with `horchestra-team up` inside a Herdr pane, in the project folder.")
     elif command == "teardown":
         remove_links(report)
         remove_binding(report)

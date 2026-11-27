@@ -37,6 +37,12 @@
   `horchestra-team kit update` merges upstream's changes since the commit in
   `skills-kit/UPSTREAM.toml`, keeping local edits (conflicts get markers);
   `hooks/pre-push` runs it before each push and commits the merge on its own.
+- An orchestrator started by hand (`claude --agent orchestrator`) lacks the
+  kit's `--add-dir`, so its kit slash commands are unknown. `init` and `flow`
+  now say so and name `horchestra-team respawn orchestrator`; `cycle start`,
+  `retro start` and `slash` refuse instead of typing a command that fails, and
+  a phase change says the skill was not typed in. The Quick start, setup and
+  the agent's description now start it with `horchestra-team up`.
 - Retros left the cycle: a cycle is align, plan, implement, verify, and
   closes at verify. `horchestra-team retro [start | sessions | close]` looks
   back over every cycle closed since the last retro, writing
