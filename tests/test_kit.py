@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import unittest
 from unittest import mock
 
 from tests import helpers  # noqa: F401
@@ -8,6 +9,9 @@ from tests.test_journeys import arg_after
 from tests.test_memory import MemoryCase
 import kit
 import team
+
+# The real lookup: test cases replace team.agent_commands with a fake.
+REAL_AGENT_COMMANDS = team.agent_commands
 
 UPSTREAM = {
     "engineering": ["code-review", "domain-modeling", "pr", "grill-with-docs", "to-spec", "to-tickets",
@@ -212,3 +216,82 @@ class KitRefreshTest(KitCase):
         team.refresh_kit({"kit": False}, log=out.append)
         self.assertEqual(out, [])
         self.assertEqual(kit.names(self.state, "orchestrator"), [])
+
+
+class HandStartedOrchestratorTest(KitCase):
+    """`claude --agent orchestrator` typed by hand: no kit --add-dir, so no kit slash commands."""
+
+    def setUp(self):
+        super().setUp()
+        self.fetch()
+        self.commands[self.orch] = ["claude --agent orchestrator"]
+
+    def kit_prompts(self):
+        return [p for p in self.herdr.prompts_to(self.orch) if p.startswith(("/grill-with-docs", "/retro"))]
+
+    def test_init_registers_it_but_warns_and_names_the_restart(self):
+        out = self.ok("init")
+        self.assertIn("you are the orchestrator", out)
+        self.assertIn("warning: the orchestrator in", out)
+        self.assertIn("horchestra-team respawn orchestrator", out)
+
+    def test_flow_says_the_kit_is_not_loaded(self):
+        self.init_team()
+        self.assertIn("skills kit: NOT loaded", self.ok("flow"))
+
+    def test_cycle_start_refuses_before_typing_a_kit_command(self):
+        self.init_team()
+        code, _, err = self.run_team("cycle", "start", "c1 firm size")
+        self.assertNotEqual(code, 0)
+        self.assertIn("not starting a cycle", err)
+        self.assertIn("respawn orchestrator", err)
+        self.assertEqual(self.kit_prompts(), [])
+        self.assertFalse(os.path.isdir(os.path.join(self.project, "docs", "cycles")))
+
+    def test_retro_and_slash_refuse_the_same_way(self):
+        self.init_team()
+        code, _, err = self.run_team("retro", "start")
+        self.assertNotEqual(code, 0)
+        self.assertIn("not starting a retro", err)
+        code, _, err = self.run_team("slash", "retro")
+        self.assertNotEqual(code, 0)
+        self.assertIn("not typing /retro", err)
+        self.assertEqual(self.kit_prompts(), [])
+
+    def test_respawn_loads_the_kit_and_the_cycle_starts(self):
+        self.init_team()
+        del self.commands[self.orch]  # from now on: what Horchestra launched there
+        self.ok("respawn", "orchestrator")
+        self.assertNotIn("NOT loaded", self.ok("flow"))
+        self.ok("cycle", "start", "c1 firm size")
+        self.assertTrue(self.herdr.prompts_to(self.orch)[-1].startswith("/grill-with-docs"))
+
+    def test_an_orchestrator_whose_process_is_not_found_is_not_blocked(self):
+        self.commands[self.orch] = []
+        self.init_team()
+        self.assertNotIn("warning:", self.ok("init"))
+        self.ok("cycle", "start", "c1 firm size")
+        self.assertTrue(self.herdr.prompts_to(self.orch)[-1].startswith("/grill-with-docs"))
+
+
+
+class AgentCommandsTest(unittest.TestCase):
+    """Finding a pane's Claude process with BSD ps (macOS)."""
+
+    def test_finds_only_the_claude_processes_of_that_pane(self):
+        env = "HOME=/x HERDR_PANE_ID=w9:p1 TERM=xterm"
+        listing = (f"  101 claude --agent orchestrator {env}\n"
+                   f"  102 /usr/bin/python3 server.py {env}\n"
+                   "  103 claude --agent orchestrator HERDR_PANE_ID=w9:p10\n")
+        args = {"101": "claude --agent orchestrator", "102": "/usr/bin/python3 server.py",
+                "103": "claude --agent orchestrator"}
+        real_isdir = os.path.isdir
+
+        def fake_run(argv, **kw):
+            out = listing if argv[1] == "-Eww" else args.get(argv[-1], "")
+            return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+        with mock.patch("os.path.isdir", lambda p: False if p == "/proc/self" else real_isdir(p)), \
+                mock.patch("subprocess.run", fake_run):
+            self.assertEqual(REAL_AGENT_COMMANDS("w9:p1"), ["claude --agent orchestrator"])
+            self.assertEqual(REAL_AGENT_COMMANDS("w9:p2"), [])

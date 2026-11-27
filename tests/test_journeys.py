@@ -70,6 +70,12 @@ class JourneyCase(unittest.TestCase):
                     os.path.join(self.claude, "agents", "orchestrator.md"))
 
         self.herdr = FakeHerdr(claude_config_dir=self.claude).install(self)
+        # Never read this machine's real processes: a fake pane id can match a
+        # real one. A pane's command is the last launch there, or one a test set.
+        self.commands = {}
+        patcher = mock.patch.object(team, "agent_commands", self.fake_commands)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.ws = self.herdr.add_workspace("proj", self.project)
         self.orch = self.herdr.add_agent(self.herdr.root_pane(self.ws), session="sess-orch")
 
@@ -78,6 +84,12 @@ class JourneyCase(unittest.TestCase):
         os.chdir(self.project)
 
     # ---- helpers ---------------------------------------------------------
+
+    def fake_commands(self, pane_id):
+        if pane_id in self.commands:
+            return self.commands[pane_id]
+        launches = self.herdr.launches_of(pane_id)
+        return ["claude " + " ".join(launches[-1]["args"])] if launches else []
 
     def mkdir(self, *parts):
         path = os.path.join(self.tmp, *parts)

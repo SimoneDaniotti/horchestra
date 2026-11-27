@@ -943,6 +943,79 @@ def kit_dirs(team, audience):
     return [path] if path else []
 
 
+def agent_commands(pane_id):
+    """Command lines of the Claude processes running in a Herdr pane ([] when none is found).
+
+    Herdr does not report a pane's process, but every process in a pane has
+    HERDR_PANE_ID in its environment.
+    """
+    import subprocess
+
+    found = []
+    if os.path.isdir("/proc/self"):
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                with open(f"/proc/{pid}/environ", "rb") as fh:
+                    env = fh.read().split(b"\0")
+                with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                    argv = [a.decode(errors="replace") for a in fh.read().split(b"\0") if a]
+            except OSError:
+                continue
+            if f"HERDR_PANE_ID={pane_id}".encode() in env and argv:
+                found.append(" ".join(argv))
+    else:
+        # BSD ps: -E appends the environment to the command, so match the pane
+        # there, then read the plain arguments of those processes.
+        try:
+            listing = subprocess.run(["ps", "-Eww", "-o", "pid=,command=", "-U", str(os.getuid())],
+                                     capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+        pids = [line.split(None, 1)[0] for line in listing.splitlines()
+                if f" HERDR_PANE_ID={pane_id} " in line + " " and line.strip()]
+        for pid in pids:
+            try:
+                argv = subprocess.run(["ps", "-ww", "-o", "args=", "-p", pid],
+                                      capture_output=True, text=True, timeout=10).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if argv:
+                found.append(argv)
+    return [c for c in found if any(os.path.basename(word) == "claude" for word in c.split()[:2])]
+
+
+def orchestrator_kit_problem(space, pane):
+    """Why the running orchestrator cannot use the kit's slash commands, or None.
+
+    An orchestrator started by hand (`claude --agent orchestrator`) lacks the
+    kit's --add-dir, so /grill-with-docs, /to-tickets and /retro are unknown
+    commands in it. None also when its process cannot be found.
+    """
+    if (space.team["orchestrator"].get("kind") or "claude") != "claude":
+        return None
+    if not pane or pane.get("agent") != "claude":
+        return None
+    dirs = kit_dirs(space.team, ORCHESTRATOR)
+    if not dirs:
+        return None
+    commands = agent_commands(pane["pane_id"])
+    if not commands or any(dirs[0] in command for command in commands):
+        return None
+    return (f"the orchestrator in {pane['pane_id']} was started without Horchestra's launch args, so the "
+            f"skills kit is not loaded (no --add-dir {dirs[0]}) and /grill-with-docs, /to-tickets and /retro "
+            "are unknown commands in it; restart it with `horchestra-team respawn orchestrator` "
+            "(its conversation continues)")
+
+
+def require_orchestrator_kit(space, what):
+    """Refuse `what` (which types a kit command) while the orchestrator lacks the kit."""
+    problem = orchestrator_kit_problem(space, space.pane(ORCHESTRATOR))
+    if problem:
+        raise TeamError(f"not {what}: {problem}")
+
+
 def refresh_kit(team, log=print):
     """Link the skills kit from Horchestra's copy for a new session (no download)."""
     if not kit_enabled(team) or os.environ.get("HORCHESTRA_KIT_AUTO") == "0":
@@ -1909,6 +1982,9 @@ def cmd_init(args):
     print(f"you are the orchestrator of {space.team_file} "
           f"(agent {space.agent_name(ORCHESTRATOR)}, pane {me['pane_id']}); "
           f"{len(team['member'])} member(s) on the team")
+    problem = orchestrator_kit_problem(space, space.pane(ORCHESTRATOR))
+    if problem:
+        print(f"warning: {problem}")
 
 
 def cmd_scan(args):
@@ -2172,6 +2248,9 @@ def flow_lines(space):
     """What the orchestrator should offer the human now, one line per prompt."""
     orch = space.team["orchestrator"]
     lines = cycle_lines(space)
+    problem = orchestrator_kit_problem(space, space.pane(ORCHESTRATOR))
+    if problem:
+        lines.insert(0, "skills kit: NOT loaded -> " + problem)
     notes = factory_notes()
     if notes:
         lines.append("factory notes for orchestrators (read them now and follow them): " + ", ".join(notes))
@@ -2237,6 +2316,8 @@ def cmd_slash(args):
     target = space.pane(target_role)
     if not target or not target.get("agent"):
         raise TeamError(f"{target_role} has no running agent")
+    if target_role == ORCHESTRATOR and args.skill in kit.ORCHESTRATOR_SKILLS:
+        require_orchestrator_kit(space, f"typing /{args.skill}")
     text = " ".join(" ".join(args.text or []).split())
     command = f"/{args.skill}" + (f" {text}" if text else "")
     sent = prompt(target["pane_id"], command)
@@ -2740,6 +2821,16 @@ def enter_phase(space, me, state):
         prompt(orch["pane_id"], guide)
     else:
         print(guide)
+    problem = orchestrator_kit_problem(space, orch)
+    if problem and (phase in texts or (light and phase == "plan")):
+        # The phase has moved on (an approval cannot wait), but its skill
+        # would be an unknown command: say so instead of typing it.
+        skill = "grill-with-docs" if light and phase == "plan" else cycles.SKILLS[phase][0]
+        note = f"[horchestra] /{skill} was not typed in: {problem}"
+        print(note)
+        if orch.get("pane_id") != me.get("pane_id"):
+            prompt(orch["pane_id"], note)
+        return
     if light and phase == "plan":
         prompt(orch["pane_id"], f"/grill-with-docs cycle {state['id']:03d} (light): {state['title']}. Keep it "
                                 f"short; then write Goal, Decisions and the subtasks into {plan}.")
@@ -3171,6 +3262,7 @@ def _retro(space, me, action, args):
         return
     refuse_members(space, me, f"`retro {action}`")
     if action == "start":
+        require_orchestrator_kit(space, "starting a retro")
         state = retros.start(space.root)
         if worktree.is_repo(space.root):
             worktree.exclude(space.root)  # lock files stay out of `git status`
@@ -3262,6 +3354,7 @@ def _cycle(args):
         return
     if action == "start":
         refuse_members(space, me, "starting a cycle")
+        require_orchestrator_kit(space, "starting a cycle")
         try:
             state = cycles.start(space.root, " ".join(args.title), size=args.size or "light")
         except cycles.CycleError as exc:
