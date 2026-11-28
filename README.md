@@ -108,7 +108,11 @@ with them. claude-mem memory and `respawn` are Claude only.
 `prefix+M` (shift) shows or hides the **all-spaces overview**: a wide strip
 along the bottom of the current tab with every space side by side, each with
 its team underneath. Enter on a space switches to it; Enter on an agent jumps
-to it. Press `?` in any map to see every key.
+to it. Press `?` in any map to see every key. A running map restarts
+itself on Horchestra's new code a few seconds after an update (a `git pull`
+in a linked checkout, or `herdr plugin update`), so new sections and keys
+show up without closing it; if the new code does not compile, it keeps
+running the old.
 
 | Key / mouse | Action |
 | --- | --- |

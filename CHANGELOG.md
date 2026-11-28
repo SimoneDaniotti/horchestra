@@ -37,6 +37,9 @@
   `horchestra-team kit update` merges upstream's changes since the commit in
   `skills-kit/UPSTREAM.toml`, keeping local edits (conflicts get markers);
   `hooks/pre-push` runs it before each push and commits the merge on its own.
+- A running map (and the overview) restarts itself on Horchestra's new
+  code once an update has settled and compiles. Before, a map opened before
+  an update kept the old code: no tasks or cycle section, so `y y` did nothing.
 - An orchestrator started by hand (`claude --agent orchestrator`) lacks the
   kit's `--add-dir`, so its kit slash commands are unknown. `init` and `flow`
   now say so and name `horchestra-team respawn orchestrator`; `cycle start`,
