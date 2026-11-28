@@ -45,6 +45,34 @@ BOARD_SUBTASK_ROWS = 6
 BOARD_TASK_OPEN_ROWS = 6  # lines the selected task may wrap over
 BOARD_TASK_LINES = 3  # lines every other task may wrap over
 CONFIRM_SECONDS = 5.0  # the second `y` must come within this to approve
+CODE_DIR = os.path.dirname(os.path.abspath(__file__))
+RESTART = "restart"  # App.run's result when Horchestra's code changed under it
+
+
+def code_stamp(folder=CODE_DIR):
+    """(file, mtime) of every Python module the map runs, to notice an update."""
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".py"))
+    except OSError:
+        return ()
+    stamp = []
+    for name in names:
+        try:
+            stamp.append((name, os.stat(os.path.join(folder, name)).st_mtime_ns))
+        except OSError:
+            continue
+    return tuple(stamp)
+
+
+def compiles(folder=CODE_DIR):
+    """Whether every module in `folder` compiles, so a restart cannot break the map."""
+    for name, _ in code_stamp(folder):
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                compile(fh.read(), name, "exec")
+        except (OSError, SyntaxError, ValueError):
+            return False
+    return True
 
 
 # ---- data -----------------------------------------------------------------
@@ -298,6 +326,11 @@ class App:
         self.confirm = 0.0  # when `y` was first pressed
         self.cycle_phase = None  # selected phase box ("phase:<name>") in the cycle graph
         self.cycle_sub = False  # Enter on a phase: arrows move through its subtasks
+        self.code_dir = CODE_DIR
+        self.code = code_stamp(self.code_dir)  # the code this process runs
+        self.code_new = None  # a changed stamp seen once: restart if it holds
+        self.code_bad = None  # a changed stamp that does not compile
+        self.code_checked = time.monotonic()
 
     # ---- data ---------------------------------------------------------------
 
@@ -1069,6 +1102,25 @@ class App:
         curses.resizeterm(size.lines, size.columns)
         return True
 
+    def code_updated(self):
+        """True once Horchestra's code changed and settled, and the new code compiles.
+
+        A running map keeps the code it started with, so after an update it
+        would miss new sections and keys. A stamp must hold for one poll (a
+        `git pull` writes many files) before the map restarts on it.
+        """
+        now = code_stamp(self.code_dir)
+        if now == self.code or now == self.code_bad:
+            self.code_new = None
+            return False
+        if now != self.code_new:
+            self.code_new = now
+            return False
+        if not compiles(self.code_dir):
+            self.code_bad = now
+            return False
+        return True
+
     def run(self):
         self.watcher.start()
         self.refresh()
@@ -1077,9 +1129,13 @@ class App:
             key = self.screen.getch()
             if key != -1:
                 if not self.handle(key):
-                    return
+                    return None
                 self.draw()
                 continue
+            if time.monotonic() - self.code_checked >= POLL_SECONDS:
+                self.code_checked = time.monotonic()
+                if self.code_updated():
+                    return RESTART
             if self.sync_size():
                 self.draw()
             if self.animating and time.monotonic() - self.last_draw >= FRAME_SECONDS:
@@ -1161,7 +1217,7 @@ def setup(screen, overview=False):
     screen.keypad(True)
     app = App(screen, overview=overview)
     app.styles = make_styles()
-    app.run()
+    return app.run()
 
 
 def main():
@@ -1173,9 +1229,13 @@ def main():
     os.environ.pop("COLUMNS", None)
     curses.use_env(False)
     try:
-        curses.wrapper(setup, "--all" in sys.argv[1:])
+        result = curses.wrapper(setup, "--all" in sys.argv[1:])
     except KeyboardInterrupt:
-        pass
+        return
+    if result == RESTART:
+        # curses has restored the terminal; start over on the new code, in
+        # the same pane (sockets close on exec).
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
 
 
 if __name__ == "__main__":

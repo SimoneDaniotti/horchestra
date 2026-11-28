@@ -260,3 +260,62 @@ class SignalFormatTest(unittest.TestCase):
         for bad in (None, "", "msg w1:p2", "shout - 5", "msg - soon", 42):
             self.assertIsNone(hc.parse_signal(bad), bad)
         self.assertLessEqual(len(hc.signal_value("msg", "w123:p456")), 80)  # Herdr token value limit
+
+
+class CodeUpdateTest(unittest.TestCase):
+    """A running map restarts itself on Horchestra's new code (e.g. after a git pull)."""
+
+    def setUp(self):
+        import tempfile
+        import shutil
+        self.dir = tempfile.mkdtemp(prefix="horchestra-code-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.write("views.py", "X = 1\n", mtime=1000)
+        self.app = agentmap.App(None)
+        self.app.code_dir = self.dir
+        self.app.code = agentmap.code_stamp(self.dir)
+
+    def write(self, name, text, mtime):
+        path = os.path.join(self.dir, name)
+        with open(path, "w") as fh:
+            fh.write(text)
+        os.utime(path, ns=(mtime * 10**9, mtime * 10**9))
+
+    def test_unchanged_code_never_restarts(self):
+        self.assertFalse(self.app.code_updated())
+        self.assertFalse(self.app.code_updated())
+
+    def test_a_change_restarts_once_it_has_held_for_one_check(self):
+        self.write("views.py", "X = 2\n", mtime=2000)
+        self.assertFalse(self.app.code_updated())  # seen once: a pull may still be writing
+        self.write("board.py", "Y = 1\n", mtime=2001)
+        self.assertFalse(self.app.code_updated())  # changed again: wait once more
+        self.assertTrue(self.app.code_updated())
+
+    def test_code_that_does_not_compile_keeps_the_running_map(self):
+        self.write("views.py", "def broken(:\n", mtime=2000)
+        self.assertFalse(self.app.code_updated())
+        self.assertFalse(self.app.code_updated())
+        self.assertEqual(self.app.code_bad, agentmap.code_stamp(self.dir))
+        self.write("views.py", "X = 3\n", mtime=3000)  # fixed: restarts after it holds
+        self.assertFalse(self.app.code_updated())
+        self.assertTrue(self.app.code_updated())
+
+    def test_main_reexecs_the_same_command_after_a_restart(self):
+        with unittest.mock.patch("curses.wrapper", return_value=agentmap.RESTART), \
+                unittest.mock.patch("curses.use_env"), \
+                unittest.mock.patch("locale.setlocale"), \
+                unittest.mock.patch("sys.argv", ["agentmap.py", "--all"]), \
+                unittest.mock.patch("os.execv") as execv:
+            agentmap.main()
+        execv.assert_called_once()
+        argv = execv.call_args[0][1]
+        self.assertEqual(argv[1:], [os.path.abspath(agentmap.__file__), "--all"])
+
+    def test_quitting_does_not_restart(self):
+        with unittest.mock.patch("curses.wrapper", return_value=None), \
+                unittest.mock.patch("curses.use_env"), \
+                unittest.mock.patch("locale.setlocale"), \
+                unittest.mock.patch("os.execv") as execv:
+            agentmap.main()
+        execv.assert_not_called()
