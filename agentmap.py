@@ -1155,6 +1155,9 @@ def cycles_size(state):
 
 
 def cycles_gate(state):
+    amendment = board.cycles.pending_amendment(state)
+    if amendment:
+        return f"amendment A{amendment['n']}"
     return board.cycles.human_gate(state) or "the gate"
 
 

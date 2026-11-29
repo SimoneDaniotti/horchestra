@@ -86,6 +86,9 @@ class Board:
         state = self.cycle
         if not state or state["phase"] == "closed":
             return "closed", False
+        amendment = cycles.pending_amendment(state)
+        if amendment:  # the frozen plan's phases have no gate of their own, but this one is the human's
+            return f"ready for you to approve amendment A{amendment['n']}: {amendment['text']}", True
         todo = cycles.missing(self.root, state, sorted({s["owner"] for s in state["subtasks"]}))
         human = cycles.human_gate(state)
         if todo:

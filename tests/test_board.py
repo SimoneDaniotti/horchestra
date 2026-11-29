@@ -78,6 +78,33 @@ class BoardTest(unittest.TestCase):
         fields = dict(board.subtask_fields(self.board(), 1))
         self.assertEqual((fields["check"], fields["cmd"]), ("tests pass", "pytest"))
 
+    def test_a_pending_amendment_is_the_humans_gate(self):
+        cycles.start(self.root, "q-values")
+        with cycles.editing(self.root, 1) as st:
+            cycles.add_subtask(st, "econ", "qvals.py", "tests pass")
+            cycles.set_phase(st, "implement")
+        self.assertEqual(self.board().gate()[1], False)  # implement has no gate of its own
+        with cycles.editing(self.root, 1) as st:
+            cycles.amend(st, "add a robustness subtask")
+        b = self.board()
+        self.assertEqual(b.gate(), ("ready for you to approve amendment A1: add a robustness subtask", True))
+        self.assertEqual(agentmap.cycles_gate(b.cycle), "amendment A1")
+
+        app = agentmap.App(None)
+        app.board, app.refresh = b, lambda: None
+        done = mock.Mock(stdout="amendment A1 approved\n", stderr="")
+        with mock.patch.object(agentmap.subprocess, "run", return_value=done) as run:
+            app.approve()
+            self.assertIn("press y again to approve: amendment A1", app.notice[1])
+            run.assert_not_called()
+            app.approve()
+        self.assertEqual(run.call_args.args[0][-2:], ["cycle", "approve"])
+        self.assertEqual(app.notice[1], "amendment A1 approved")
+
+        with cycles.editing(self.root, 1) as st:
+            cycles.pending_amendment(st)["approved"] = cycles.stamp()
+        self.assertEqual(self.board().gate()[1], False)
+
     def test_cycle_graph_stacks_when_narrow_and_runs_across_when_wide(self):
         import views
         cycles.start(self.root, "q-values")
