@@ -19,7 +19,8 @@ import subprocess
 DIR = ".worktrees"
 BRANCH_PREFIX = "horchestra/"
 EXCLUDES = ("/.worktrees/", "/.claude/agents/horchestra-*.md", "/.agents/agents/horchestra-*/",
-            "/.orchestra/*.lock", "/.orchestra/cycles/.lock", "/.orchestra/**/*.tmp")
+            "/.orchestra/*.lock", "/.orchestra/cycles/.lock", "/.orchestra/retros/.lock",
+            "/.orchestra/explore/.lock", "/.orchestra/**/*.tmp")
 
 
 class WorktreeError(Exception):
