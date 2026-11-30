@@ -161,7 +161,8 @@ def skill(state):
     return SKILLS.get(state["phase"], ("-", "-"))
 
 
-def start(root, title, now=None, size="light"):
+def start(root, title, now=None, size="light", seed=None):
+    """Open a cycle. `seed` ({explore, title, findings}) carries an exploration's claims into align."""
     title = " ".join(str(title).split())
     if not title:
         raise CycleError("a cycle needs a title")
@@ -180,7 +181,9 @@ def start(root, title, now=None, size="light"):
                      "size": size, "phase": "align" if size == "full" else "plan",
                      "started": stamp(now), "approvals": [], "subtasks": [],
                      "amendments": [], "adhoc": [], "verification": [], "frozen_at": None}
-            log(state, f"started ({size})", now)
+            if seed:
+                state["seed"] = seed
+            log(state, f"started ({size})" + (f" from exploration {seed['explore']:03d}" if seed else ""), now)
             _write(root, state)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
@@ -231,6 +234,15 @@ def render(state, kept):
             body = f"<!-- {HINTS[key]} -->"
         return [f"## {heading}", MARK.format(key), body, END, ""]
 
+    seed = state.get("seed")
+    if seed:
+        head += [f"## Claims from exploration {seed['explore']:03d}", "",
+                 f"Found while exploring \"{seed['title']}\" (docs/explore/), unconfirmed. The alignment "
+                 "says in Decisions, by number, what this cycle does with each one: an acceptance check "
+                 "that confirms it, or out of scope and why.", ""]
+        head += [f"- **F{f['n']}**: {f['text']}" + (f" Evidence: {f['evidence']}" if f.get("evidence") else "")
+                 for f in seed["findings"]]
+        head.append("")
     out = head + section("goal", "Goal") + section("decisions", "Decisions") + section("team", "Team")
     out += ["## Subtasks", ""]
     if state["subtasks"]:
@@ -378,6 +390,12 @@ def missing(root, state, members, extra=()):
     for key, heading, owner_phase in SECTIONS:
         if (owner_phase == phase or (merged and owner_phase == "align")) and not filled(kept.get(key)):
             out.append(f"the {heading} section of plan.md is empty")
+    seed = state.get("seed")
+    if seed and (phase == "align" or merged):
+        said = kept.get("decisions") or ""
+        silent = [f"F{f['n']}" for f in seed["findings"] if not re.search(rf"\bF{f['n']}\b", said)]
+        if silent:
+            out.append("Decisions does not say what happens to exploration claim " + ", ".join(silent))
     subs = state["subtasks"]
     if phase == "plan":
         if not subs:

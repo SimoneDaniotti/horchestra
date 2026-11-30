@@ -673,6 +673,10 @@ class App:
                 for i, s in enumerate(subs[:BOARD_SUBTASK_ROWS]):
                     line = board.fit(f"{s['n']} {s['owner']:<10}{s['status']:<9}{s['deliverable']}", w - 2)
                     out.append((" " + line, curses.A_REVERSE if i == sel else 0, f"sub:{i}"))
+        if b.explorations:
+            out.append(("── EXPLORE " + "─" * w, attr["dim"]))
+            for line in b.explorations:
+                out.append((" " + board.fit(line, w - 2), attr["dim"]))
         if b.error:
             out.append((" " + board.fit(b.error, w - 2), attr["status:blocked"]))
         return out

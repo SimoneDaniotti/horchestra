@@ -9,6 +9,7 @@ import os
 import time
 
 import cycles
+import explore
 import retros
 import tasks
 
@@ -43,6 +44,7 @@ class Board:
         self.cycle = None
         self.tasks = []
         self.retro = ""
+        self.explorations = []
         self.error = ""
 
     def refresh(self, panes):
@@ -53,8 +55,9 @@ class Board:
             self.cycle = cycles.active(self.root) or cycles.latest(self.root)
             self.tasks = tasks.load(self.root)["tasks"]
             self.retro = retro_text(self.root)
+            self.explorations = explore_texts(self.root)
             self.error = ""
-        except (cycles.CycleError, retros.RetroError, tasks.TaskError, OSError, ValueError) as exc:
+        except (cycles.CycleError, retros.RetroError, explore.ExploreError, tasks.TaskError, OSError, ValueError) as exc:
             self.error = str(exc)[:100]
 
     @property
@@ -99,6 +102,11 @@ class Board:
 
     def subtask_items(self):
         return list(self.cycle["subtasks"]) if self.cycle else []
+
+
+def explore_texts(root):
+    """One map line per open exploration."""
+    return [explore.summary(s) + " · exploratory" for s in explore.open_ones(root)]
 
 
 def retro_text(root, now=None):

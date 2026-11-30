@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import herdr_client as hc  # noqa: E402
 import activity  # noqa: E402
 import cycles  # noqa: E402
+import explore  # noqa: E402
 import retros  # noqa: E402
 import factory  # noqa: E402
 import kit  # noqa: E402
@@ -826,12 +827,26 @@ def member_brief(member, task=None):
     text = "Your brief:\n\n" + (member.get("task") or "(wait for instructions from the orchestrator)")
     if task:
         text = (f"[horchestra] task #{task['id']} from the orchestrator. " + text
+                + (f"\n\n{explore_rules(task)}" if task.get("explore") else "")
                 + f"\n\nWhen it is finished, run `horchestra-team done {task['id']} \"<one-line summary>\"`"
                 f" (or `horchestra-team blocked {task['id']} \"<why>\"`).")
     return text
 
 
+def explore_rules(task):
+    return (f"This is exploration {task['explore']:03d}, not cycle work: nothing you find is decided. "
+            "Use the research or prototype skill when it fits. Put any code in "
+            f"{task.get('scratch', 'the exploration scratch folder')} and never import it from the project. "
+            f"Record each finding as you go with `horchestra-team explore finding {task['explore']} "
+            "\"<the claim>\" --evidence \"<files, commands, numbers>\"`, dead ends too.")
+
+
 def task_prompt(task):
+    if task.get("explore"):
+        return (f"[horchestra] task #{task['id']} from the orchestrator: {task['text']}\n\n"
+                f"{explore_rules(task)} When it is finished, run `horchestra-team done {task['id']} "
+                f"\"<one-line summary>\"`; if you cannot finish it, run `horchestra-team blocked {task['id']} "
+                "\"<why>\"`.")
     if task.get("subtask"):
         return (f"[horchestra] task #{task['id']} from the orchestrator: {task['text']}\n\n"
                 "Use the tdd skill: write the acceptance check as a failing test first, then make it pass; "
@@ -2247,7 +2262,7 @@ def tutors(space):
 def flow_lines(space):
     """What the orchestrator should offer the human now, one line per prompt."""
     orch = space.team["orchestrator"]
-    lines = cycle_lines(space)
+    lines = cycle_lines(space) + explore_lines(space)
     problem = orchestrator_kit_problem(space, space.pane(ORCHESTRATOR))
     if problem:
         lines.insert(0, "skills kit: NOT loaded -> " + problem)
@@ -2553,6 +2568,8 @@ def cmd_hire(args):
     team = space.team
     if any(m["role"].lower() == args.role.lower() for m in team["member"]):
         raise TeamError(f"{args.role} is already on the team (fire it first, or edit team.toml + sync)")
+    if getattr(args, "explore", None) is not None:
+        open_exploration(space, args.explore)  # fail before team.toml changes
     member = {"role": args.role, "kind": args.kind or team.get("default_kind", "claude"), "task": args.task}
     from_factory = getattr(args, "from_factory", None)
     card = {}
@@ -2618,9 +2635,14 @@ def cmd_hire(args):
     existing = (space.pane(args.role) or {}).get("pane_id")
     team["member"].append(member)
     save(space.team_file, team)
-    task = tasks.add(space.root, args.role, args.task)
     cycle = active_cycle(space) if cycles_on(team) else None
-    if cycle is not None:
+    if getattr(args, "explore", None) is not None:
+        task = tasks.add(space.root, args.role, args.task,
+                         **explore_task_extra(space, explore_for_task(space, args.role, args.explore, cycle)))
+        explore_note_task(space, task["explore"], task)
+    else:
+        task = tasks.add(space.root, args.role, args.task)
+    if cycle is not None and not task.get("explore"):
         # The first brief is unplanned work: the retro lists it with the ad-hoc tasks.
         cycle_edit(space, lambda st: st["adhoc"].append(
             {"task": task["id"], "role": args.role, "text": "(hire brief) " + task["text"]}))
@@ -2810,6 +2832,11 @@ def enter_phase(space, me, state):
     text = LIGHT_PLAN_GUIDE if light and phase == "plan" else PHASE_GUIDE[phase]
     guide = (f"[horchestra] cycle {state['id']:03d} ({cycles.size(state)}) is now in {phase}. "
              + text.format(plan=plan, after_verify=after_verify))
+    if phase == "align" and state.get("seed"):
+        guide += (f" This cycle starts from exploration {state['seed']['explore']:03d}: {plan} lists its claims "
+                  "(F1, F2, ...). They are unconfirmed. Grill the human on each, and say in Decisions, by "
+                  "number, whether the cycle confirms it (and with what acceptance check) or leaves it out "
+                  "and why; the gate checks that every claim is named.")
     orch = space.pane(ORCHESTRATOR)
     if not orch or not orch.get("agent"):
         print(guide)
@@ -3232,6 +3259,139 @@ def retro_line(space):
     return line + "; not due yet (start it sooner only when the human asks)"
 
 
+# ---- explorations -------------------------------------------------------------
+
+EXPLORE_GUIDE = ("Exploration {n:03d} \"{title}\" is open: {doc}. Write the Question section first. Staff it "
+                 "with members that have no open cycle work, or hire for it (`hire ROLE --explore {n} --task "
+                 "\"...\"`), and assign with `horchestra-team assign ROLE --explore {n} \"...\"`. Code goes in "
+                 "{scratch} and is never imported. Each finding is recorded with `horchestra-team explore "
+                 "finding {n} \"<claim>\" --evidence \"...\"` and stays a claim: nothing found here is decided. "
+                 "When findings are worth keeping, ask the human which to carry into a full cycle "
+                 "(`horchestra-team cycle start \"<title>\" --from-explore {n} [--findings 1,3]`), where the "
+                 "alignment decides what to do with each and the cycle confirms it with an acceptance check.")
+
+
+def open_exploration(space, number):
+    try:
+        return explore.pick(space.root, number)
+    except explore.ExploreError as exc:
+        raise TeamError(str(exc)) from exc
+
+
+def explore_rel(space, state):
+    return os.path.relpath(explore.doc_path(space.root, state), space.root)
+
+
+def explore_for_task(space, role, number, cycle):
+    """The open exploration `number`, once `role` is free to work on it."""
+    state = open_exploration(space, number)
+    if cycle is not None:
+        busy = [s["n"] for s in cycle["subtasks"] if s["owner"].lower() == role.lower()
+                and s["status"] not in ("done", "verified")]
+        if busy:
+            raise TeamError(f"{role} owns open subtask{'s' * (len(busy) > 1)} "
+                            f"{', '.join(str(n) for n in busy)} of cycle {cycle['id']:03d}; explore with a "
+                            "member that has no open cycle work, or hire one (`hire ROLE --explore N`)")
+    return state
+
+
+def explore_task_extra(space, state):
+    scratch = os.path.relpath(explore.scratch_path(space.root, state), space.root) + "/"
+    return {"explore": state["id"], "scratch": scratch}
+
+
+def explore_note_task(space, number, task):
+    try:
+        with explore.editing(space.root, number) as st:
+            st["tasks"].append(task["id"])
+    except explore.ExploreError as exc:
+        raise TeamError(str(exc)) from exc
+
+
+def explore_lines(space):
+    """The flow lines for explorations: one per open exploration."""
+    try:
+        found = explore.open_ones(space.root)
+    except explore.ExploreError as exc:
+        raise TeamError(str(exc)) from exc
+    return [explore.summary(s) + f" (exploratory, nothing decided); doc: {explore_rel(space, s)}" for s in found]
+
+
+def cmd_explore(args):
+    action = args.action or "show"
+    space, me = resolve_space(args.file, read_only=action == "show")
+    try:
+        _explore(space, me, action, args)
+    except explore.ExploreError as exc:
+        raise TeamError(str(exc)) from exc
+
+
+def _explore(space, me, action, args):
+    if action in ("finding", "drop"):
+        args.n, rest = parse_task_args(args.text or [])
+        args.text = rest.split()
+    if action == "show":
+        rows = ([explore.pick(space.root, args.n, open_only=False)] if args.n is not None
+                else explore.open_ones(space.root))
+        if not rows:
+            print("no open exploration (`horchestra-team explore start \"<title>\"`)")
+            return
+        for state in rows:
+            print(explore.summary(state) + (" · closed" if state.get("closed") else "")
+                  + f" · {explore_rel(space, state)}")
+            for f in state["findings"]:
+                print("  " + explore.finding_line(f).lstrip("- ").replace("**", ""))
+        return
+    if action == "finding":
+        if not args.text:
+            raise TeamError("say what the finding is: `explore finding [N] \"<claim>\" --evidence \"...\"`")
+        state = explore.pick(space.root, args.n)
+        by = caller_role(space, me) or "human"
+        with explore.editing(space.root, state["id"]) as state:
+            n = explore.add_finding(state, " ".join(args.text), args.evidence, by)
+        print(f"exploration {state['id']:03d}: recorded F{n} (unconfirmed)")
+        if by != ORCHESTRATOR:
+            tell_orchestrator(space, me, f"[horchestra] {by} recorded finding F{n} in exploration "
+                                         f"{state['id']:03d}: {' '.join(args.text)}")
+        return
+    refuse_members(space, me, f"`explore {action}`")
+    if action == "start":
+        state = explore.start(space.root, " ".join(args.text))
+        if worktree.is_repo(space.root):
+            worktree.exclude(space.root)  # lock files stay out of `git status`
+        doc = explore_rel(space, state)
+        print(f"exploration {state['id']:03d} started: {doc}")
+        scratch = os.path.relpath(explore.scratch_path(space.root, state), space.root) + "/"
+        guide = "[horchestra] " + EXPLORE_GUIDE.format(n=state["id"], title=state["title"], doc=doc,
+                                                       scratch=scratch)
+        orch = space.pane(ORCHESTRATOR)
+        if orch and orch.get("agent") and orch.get("pane_id") != me.get("pane_id"):
+            prompt(orch["pane_id"], guide)
+        else:
+            print(guide)
+    elif action == "drop":
+        state = explore.pick(space.root, args.n)
+        if args.finding is None:
+            raise TeamError("say which finding: `explore drop [N] --finding F \"<why>\"`")
+        with explore.editing(space.root, state["id"]) as state:
+            explore.drop_finding(state, args.finding, " ".join(args.text))
+        print(f"exploration {state['id']:03d}: F{args.finding} dropped")
+    elif action == "close":
+        state = explore.pick(space.root, args.n)
+        board = load_tasks(space)
+        still = [t["id"] for t in board["tasks"] if t.get("explore") == state["id"] and t["state"] in tasks.ACTIVE]
+        if still:
+            raise TeamError(f"exploration {state['id']:03d} still has open tasks "
+                            + ", ".join(f"#{t}" for t in still) + " (`done`, `blocked` or `cancel` them first)")
+        with explore.editing(space.root, state["id"]) as state:
+            explore.close(state)
+        live = [f for f in state["findings"] if not f.get("dropped")]
+        print(f"exploration {state['id']:03d} closed: {explore_rel(space, state)}")
+        if live and not state["cycles"]:
+            print(f"its {len(live)} finding{'s' * (len(live) != 1)} can still start a cycle: "
+                  f"`horchestra-team cycle start \"<title>\" --from-explore {state['id']}`")
+
+
 def cmd_retro(args):
     action = args.action or "show"
     space, me = resolve_space(args.file, read_only=action == "show")
@@ -3355,10 +3515,33 @@ def _cycle(args):
     if action == "start":
         refuse_members(space, me, "starting a cycle")
         require_orchestrator_kit(space, "starting a cycle")
+        seed, size = None, args.size or "light"
+        if getattr(args, "from_explore", None) is not None:
+            if args.size == "light":
+                raise TeamError("a cycle from an exploration is full: the human approves the alignment "
+                                "and accepts the results; drop --size light")
+            size = "full"
+            try:
+                source = explore.pick(space.root, args.from_explore, open_only=False)
+                wanted = [int(n.strip().lstrip("Ff")) for n in (args.findings or "").split(",") if n.strip()]
+                picked = explore.chosen(source, wanted)
+            except ValueError:
+                raise TeamError(f"--findings takes numbers, e.g. 1,3 (got {args.findings!r})") from None
+            except explore.ExploreError as exc:
+                raise TeamError(str(exc)) from exc
+            seed = {"explore": source["id"], "title": source["title"],
+                    "findings": [{k: f[k] for k in ("n", "text", "evidence")} for f in picked]}
+        elif getattr(args, "findings", None):
+            raise TeamError("--findings goes with --from-explore N")
         try:
-            state = cycles.start(space.root, " ".join(args.title), size=args.size or "light")
+            state = cycles.start(space.root, " ".join(args.title), size=size, seed=seed)
         except cycles.CycleError as exc:
             raise TeamError(str(exc)) from exc
+        if seed:
+            with explore.editing(space.root, seed["explore"]) as src:
+                src["cycles"].append({"cycle": state["id"], "findings": [f["n"] for f in seed["findings"]]})
+                explore.log(src, f"cycle {state['id']:03d} started from "
+                                 + ", ".join(f"F{f['n']}" for f in seed["findings"]))
         if worktree.is_repo(space.root):
             worktree.exclude(space.root)  # lock files stay out of `git status`
         record_cycle_sessions(space)
@@ -3554,13 +3737,18 @@ def cmd_assign(args):
         text = (f"Cycle {cycle['id']:03d}, subtask {sub['n']}: {sub['deliverable']}. Acceptance check: "
                 f"{sub['check']}." + (f" {text}" if text else ""))
         extra = {"cycle": cycle["id"], "subtask": sub["n"]}
+    elif getattr(args, "explore", None) is not None:
+        state = explore_for_task(space, role, args.explore, cycle)
+        extra = explore_task_extra(space, state)
     elif cycle is not None and not getattr(args, "adhoc", False):
         raise TeamError(f"cycle {cycle['id']:03d} is open ({cycle['phase']}): assign plan work with "
                         "--subtask N, or small unplanned work with --adhoc (listed in the retro)")
     if not text:
         raise TeamError("say what the task is")
     task = tasks.add(space.root, role, text, **extra)
-    if extra:
+    if extra.get("explore"):
+        explore_note_task(space, extra["explore"], task)
+    elif extra:
         cycle_edit(space, lambda st: cycles.assigned(st, extra["subtask"], task["id"]))
     elif cycle is not None:
         cycle_edit(space, lambda st: st["adhoc"].append({"task": task["id"], "role": role, "text": text}))
@@ -3955,6 +4143,7 @@ def main(argv=None):
     hire = sub.add_parser("hire", help="add a member and start it")
     hire.add_argument("role")
     hire.add_argument("--task", required=True, help="the member's brief")
+    hire.add_argument("--explore", type=int, metavar="N", help="the brief is work for exploration N")
     hire.add_argument("--kind", help="agent kind (default: default_kind in team.toml)")
     hire.add_argument("--reports-to", help="parent role (default: orchestrator)")
     hire.add_argument("--cwd", help="working dir relative to team.toml")
@@ -3983,6 +4172,8 @@ def main(argv=None):
     plan_work = assign.add_mutually_exclusive_group()
     plan_work.add_argument("--subtask", type=int, help="the open cycle's agreed subtask this task delivers")
     plan_work.add_argument("--adhoc", action="store_true", help="small work outside the open cycle's plan")
+    plan_work.add_argument("--explore", type=int, metavar="N",
+                           help="exploration work, outside any cycle (a member with no open subtask)")
     assign.set_defaults(func=cmd_assign)
     for name, what in (("done", "a one-line summary"), ("blocked", "why it cannot be finished")):
         finish = sub.add_parser(name, help=f"close your task as {name}: [ID] {what} (members)")
@@ -4023,6 +4214,9 @@ def main(argv=None):
     start_p.add_argument("title", nargs="+")
     start_p.add_argument("--size", choices=cycles.SIZES,
                          help="light (default): one approval, the plan; full: also the alignment and the results")
+    start_p.add_argument("--from-explore", type=int, metavar="N",
+                         help="carry exploration N's findings into align as claims to confirm (a full cycle)")
+    start_p.add_argument("--findings", help="which findings, e.g. 1,3 (default: every one not dropped)")
     cycle_sub.add_parser("advance", help="leave the phase when its gate is met")
     approve_p = cycle_sub.add_parser("approve", help="the human approves the current gate or a pending amendment")
     approve_p.add_argument("--via-key", action="store_true", help=argparse.SUPPRESS)
@@ -4048,8 +4242,24 @@ def main(argv=None):
             p.add_argument(arg, nargs="+")
     amend_p = cycle_sub.add_parser("amend", help="record a change to the frozen plan (needs the human)")
     amend_p.add_argument("text", nargs="+")
+    explore_p = sub.add_parser("explore", help="try ideas outside any cycle; findings stay claims until a cycle confirms them")
+    explore_sub = explore_p.add_subparsers(dest="action")
+    eshow = explore_sub.add_parser("show", help="open explorations and their findings (or exploration N)")
+    eshow.add_argument("n", nargs="?", type=int)
+    estart = explore_sub.add_parser("start", help="open an exploration (orchestrator or human)")
+    estart.add_argument("text", nargs="+", metavar="title")
+    efind = explore_sub.add_parser("finding", help="record a finding: [N] \"<claim>\" --evidence \"...\" (anyone)")
+    efind.add_argument("text", nargs="+", help="[N] the claim")
+    efind.add_argument("--evidence", default="", help="files, commands and numbers behind it")
+    edrop = explore_sub.add_parser("drop", help="mark a finding wrong or not worth a cycle: [N] --finding F \"<why>\"")
+    edrop.add_argument("--finding", type=int, required=True)
+    edrop.add_argument("text", nargs="*", help="[N] why")
+    eclose = explore_sub.add_parser("close", help="close an exploration (its findings can still start a cycle)")
+    eclose.add_argument("n", nargs="?", type=int)
+    explore_p.set_defaults(func=cmd_explore, n=None, text=[], evidence="", finding=None)
     cycle_p.set_defaults(func=cmd_cycle, title=None, why=None, text=None, op=None, n=None, owner=None,
-                         deliverable=None, check=None, needs=None, amendment=None, check_cmd=None, size=None)
+                         deliverable=None, check=None, needs=None, amendment=None, check_cmd=None, size=None,
+                         from_explore=None, findings=None)
     cancel = sub.add_parser("cancel", help="cancel a task (orchestrator)")
     cancel.add_argument("id", type=int)
     cancel.add_argument("reason", nargs="*")
