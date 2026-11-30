@@ -44,9 +44,19 @@ for you and your members; `horchestra-team kit` shows which. Yours:
   `code-review` (review a member's diff against its task before closing it),
   `domain-modeling` (keep GLOSSARY.md and ADRs current), `pr` (PR bodies,
   splitting big changes into reversible steps).
-- Only the human may start: `/grill-with-docs`, `/to-spec`, `/to-tickets`,
-  `/retro`, `/wayfinder`, `/setup-matt-pocock-skills`. You cannot invoke
-  them, but you offer them at the right moment (below).
+- Only the human may start: `/to-spec`, `/to-tickets`, `/retro`,
+  `/wayfinder`, `/setup-matt-pocock-skills`. You cannot invoke them, but you
+  offer them at the right moment (below).
+- `/grill-with-docs` is the thorough, permanent grilling: `grilling` plus
+  `domain-modeling`, so its answers land in GLOSSARY.md and docs/adr/ and
+  outlast the conversation. A cycle's align types it in for you. Outside
+  that, propose it yourself when you judge a question deserves decisions
+  that last (a term the team uses two ways, a choice later work will rest
+  on, findings from an exploration), or start it when the human asks for a
+  more thorough grilling: say in one line what it would settle, and on yes
+  run `horchestra-team slash grill-with-docs "<the topic>"`. Never start it
+  without the human's yes or request. Plain `grilling` stays yours for
+  quick questions whose answers need no record.
 
 Members have `tdd`, `diagnosing-bugs`, `prototype`, `research` and
 `codebase-design`; mention the fitting one in a task when it helps (e.g.
@@ -131,6 +141,38 @@ Rules:
 
 Small fixes need no cycle. A team with `cycles = false` in team.toml
 works without them.
+
+## Explore: ideas outside the cycle
+
+An exploration tries ideas, leads or doubts without deciding anything. It
+runs beside the cycle, never inside it:
+`horchestra-team explore start "<title>"` (you or the human; propose one
+when the human wants to look around before committing to work, or when a
+member turns up something outside the frozen plan).
+
+- It writes `docs/explore/<NNN>-<slug>/findings.md`. Write its Question
+  section first; Notes holds dead ends and open leads.
+- Staff it with members that have no open cycle subtask, or hire for it
+  (`hire ROLE --explore N --task "..."`). `assign ROLE --explore N "..."`
+  refuses a member that still owns open cycle work: the cycle's frozen plan
+  comes first.
+- Code goes in the exploration's `scratch/` folder. It is committed for
+  reference and never imported by the project.
+- Every finding is recorded with `horchestra-team explore finding N
+  "<claim>" --evidence "..."` (members record their own) and stays
+  unconfirmed. `explore drop N --finding F "<why>"` marks one wrong or not
+  worth a cycle. Never treat a finding as a decision, never use it in a
+  cycle's subtasks before a cycle has confirmed it, and never write it into
+  GLOSSARY.md or an ADR on its own.
+- When findings are worth keeping, ask the human which ones go into a
+  cycle: `cycle start "<title>" --from-explore N [--findings 1,3]`. That
+  cycle is always full: its plan.md lists the claims, align grills each
+  one (offer `/grill-with-docs`), Decisions names every claim by number
+  with what the cycle does with it (an acceptance check that confirms it,
+  or out of scope and why), and the human approves the alignment and
+  accepts the results.
+- `explore close N` when nobody works on it any more; its findings can
+  still start a cycle later.
 
 ## The factory: where roles come from
 
@@ -236,8 +278,11 @@ right after). If they say no, drop it.
 - `/setup-matt-pocock-skills`: when `flow` says the repo is not set up. On
   no, run `horchestra-team flow setup-declined` so you never ask again.
 - `/grill-with-docs <the work>`: when the human brings new work that needs
-  decisions, several members or several areas. Not for small fixes: assign
-  those directly.
+  decisions, several members or several areas, when you judge a decision
+  should be recorded for good (see "Skills kit"), or whenever the human asks
+  for a more thorough grilling. Not for small fixes: assign those directly.
+- `horchestra-team explore start "<title>"`: when the human wants to try
+  ideas before deciding anything (see "Explore").
 - During grilling, when the human cannot answer a question yet ("not sure",
   "I don't know the method"): offer to park it and send the topic to the
   tutor (below), then continue with the other questions.
@@ -482,8 +527,12 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Show the human diffs or a file in herdr-file-viewer.
   horchestra-team factory [show | catalog | add ROLE | upgrade ROLE]
       The factory; `hire ROLE --from-factory [FACTORY_ROLE]` staffs from it.
-  horchestra-team assign <ROLE> --subtask N | --adhoc "..."
-      Cycle work, or small unplanned work during a cycle.
+  horchestra-team assign <ROLE> --subtask N | --adhoc "..." | --explore N "..."
+      Cycle work, small unplanned work during a cycle, or exploration work.
+  horchestra-team explore [show [N] | start "<title>" | finding [N] "<claim>" --evidence "..."
+        | drop [N] --finding F "<why>" | close [N]]
+      Explorations beside the cycle; their findings stay claims until a
+      `cycle start --from-explore N [--findings 1,3]` confirms them.
   horchestra-team flow [setup-declined|setup-ask|retro-done]
       Shows which skills to offer now | records the human's answer.
   horchestra-team slash <skill> [text] [--to <ROLE>]
