@@ -538,6 +538,39 @@ an Enter on an empty-looking input box cannot send a guessed prompt as
 yours. Claude members may run `git add` and `git commit` without asking;
 cycle tasks ask them to commit the failing test before the code.
 
+### Explore: ideas outside the cycle
+
+Sometimes you want to look around before deciding anything. An exploration
+runs beside the cycle and decides nothing:
+
+```sh
+horchestra-team explore start "cheaper labels"     # you or the orchestrator
+horchestra-team hire scout --explore 1 --task "sample 100 labels"
+horchestra-team assign econ --explore 1 "time the API"   # refused while econ owns open cycle work
+horchestra-team explore finding 1 "half the labels repeat" --evidence "scratch/dups.py: 51%"
+horchestra-team explore drop 1 --finding 2 "it was the test key"
+horchestra-team explore close 1
+```
+
+It writes `docs/explore/<NNN>-<slug>/findings.md`: a Question and Notes
+you or the orchestrator fill in, and the findings, each one marked
+unconfirmed. Code goes in the `scratch/` folder next to it, which is
+committed for reference and never imported. Members record their own
+findings, and the orchestrator hears about each one. The map lists open
+explorations under EXPLORE.
+
+A finding becomes part of the project only through a cycle:
+
+```sh
+horchestra-team cycle start "dedup labels" --from-explore 1 [--findings 1,3]
+```
+
+That cycle is always full. Its plan.md lists the claims (by default, every
+finding not dropped). The alignment has to say in Decisions, by number,
+what the cycle does with each one: an acceptance check that confirms it,
+or out of scope and why. Align can't close until every claim is named.
+You approve the alignment and accept the results.
+
 ### Showing diffs: the file viewer
 
 Horchestra includes its own copy of
@@ -674,7 +707,7 @@ offers them at the right moment instead, and on your "yes" runs
 | Skill | Offered when |
 |---|---|
 | `/setup-matt-pocock-skills` | the repo has no `docs/agents/issue-tracker.md` (a "no" is saved in team.toml) |
-| `/grill-with-docs` | you bring new work that needs decisions or several members |
+| `/grill-with-docs` | you bring new work that needs decisions or several members, the orchestrator judges a decision should be recorded for good (glossary, ADR), or you ask for a more thorough grilling; it never starts one without your yes |
 | `/to-spec`, `/to-tickets`, then `/compact` | the grilling has no open questions left |
 | the retro (`retro start`) | closed cycles wait and `retro_every_hours` (4) have passed; with `cycles = false`, `/retro` after 8 done tasks |
 | `/teach` (in the tutor's pane) | you park a question or say you don't understand something |

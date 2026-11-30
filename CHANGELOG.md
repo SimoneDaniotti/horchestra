@@ -37,6 +37,16 @@
   `horchestra-team kit update` merges upstream's changes since the commit in
   `skills-kit/UPSTREAM.toml`, keeping local edits (conflicts get markers);
   `hooks/pre-push` runs it before each push and commits the merge on its own.
+- Explore mode: `horchestra-team explore start|finding|drop|close` runs an
+  exploration beside the cycle, with members that own no open cycle work
+  (`assign --explore N`, `hire --explore N`). Findings go in
+  `docs/explore/<NNN>-<slug>/findings.md`, unconfirmed, and code in its
+  `scratch/` folder. `cycle start --from-explore N [--findings 1,3]` starts
+  a full cycle whose align must say what happens to each claim. `flow` and
+  the map list open explorations.
+- The orchestrator may propose `/grill-with-docs` on its own when a decision
+  should be recorded for good, and starts it when the human asks for a
+  thorough grilling. It still never starts one without the human's yes.
 - The map's `y y` approves a pending cycle amendment. Before, the map saw
   no human gate in implement or verify and said "nothing to approve"; the
   cycle line now reads "ready for you to approve amendment A<n>: …".
