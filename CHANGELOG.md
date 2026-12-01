@@ -42,8 +42,8 @@
   question, and the human's *Approve* is read from the orchestrator's transcript
   and checked against the plan's fingerprint. Typed chat still never counts.
 - A calmer map: agents and cycle only. Cards show name and status (a second
-  line only when blocked or needing you), phase boxes shrink to a frame with
-  a subtask count, and tasks (`o`), details (`i`) and activity (`t`) are
+  line only when blocked or needing you), phase boxes shrink to a frame (the
+  current one says what it is doing, e.g. `building · 5/7 done`), and tasks (`o`), details (`i`) and activity (`t`) are
   hidden until asked for. Double-clicking a phase opens its part of plan.md,
   rendered instead of as a diff (`view PATH --heading "..."`).
 - Explore mode: `horchestra-team explore start|finding|drop|close` runs an
@@ -139,9 +139,10 @@
   flow` shows what is due and records answers; `horchestra-team slash
   <skill> [--to ROLE]` types the command in after you agree. `teach` joins
   the members' kit.
-- A Claude orchestrator lists its skills and MCP servers in its first reply
-  after it starts, resumes or is compacted (a `SessionStart` hook in its
-  session settings).
+- A `[+]` on each agent in the map (or `e`) shows what it runs with: model,
+  system prompt, skills (what sets it apart first) and MCP servers, read from
+  its transcript; a failed server marks its card.
+  The orchestrator no longer prints them in its replies.
 - Optional claude-mem memory for orchestrators: a new or restarted
   orchestrator asks the human once, `horchestra-team memory on|off` records
   the answer in team.toml, and members never load it.

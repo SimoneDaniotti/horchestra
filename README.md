@@ -121,6 +121,7 @@ running the old.
 | `Enter` / double-click | focus that agent's pane |
 | `Space` | fold or unfold a subtree |
 | `v` | cycle views: auto → cards → graph → compact |
+| `e` / click `[+]` | what an agent runs with: system prompt, skills, MCP servers (`Esc` back) |
 | `i` | show or hide the details box (info) |
 | `t` | show or hide the activity plot |
 | `o` | show the task list and move in it (`Esc` or `o` hides it) |
@@ -135,7 +136,7 @@ running the old.
 | `?` | show or hide the list of keys |
 
 - **cards**: one card per agent: icon, name and status. A second line appears
-  only when the agent is blocked or needs you.
+  only when the agent is blocked, needs you or has a failed MCP server.
 - **graph**: top-down tree. *auto* uses it whenever the pane is wide enough,
   e.g. when you zoom the map pane with `prefix+z`.
 - **compact**: one line per agent.
@@ -151,7 +152,8 @@ running the old.
   types into a member with Herdr's own `agent prompt` shows only as the
   yellow working pulse.
 - **CYCLE**, under the agents, is one box per phase (`✓` done, `◉` now, `○` to
-  come). The current one counts its subtasks (`5/7`). When a gate or an
+  come). The current one says in a few words what it is doing (`building · 5/7
+  done`). When a gate or an
   amendment waits for you, a red line says so and `y y` approves. So does
   Herdr's *Approve this space's cycle gate* action from any pane. Double-click
   a phase to read its part of plan.md: Goal and Decisions (align), Subtasks
@@ -441,12 +443,19 @@ the rest. Both follow `[ui.toast]` in Herdr's config, which is off by default:
 delivery = "system"   # or "herdr" for in-app toasts
 ```
 
-### Skills and MCPs on start and after compaction
+### What each agent runs with
 
-A Claude orchestrator lists its skills and MCP servers (with failed ones
-marked) at the top of its first reply after it starts, is resumed or
-restarted, or is compacted. Horchestra adds a `SessionStart` hook to the
-orchestrator's own session settings for this; members don't get it.
+Click the `[+]` on an agent in the map (or select it and press `e`). The panel
+shows its model, folder, system prompt and instruction files (`p` or a click
+opens them in the file viewer), then its skills, those that set it apart first (its kit and role skills, and what other agents of the
+space lack), then the project's and yours. What every agent has is folded
+(`Enter` opens it). MCP servers follow, with failed ones and those waiting for
+a sign-in marked; a failed server also shows in red on the agent's card.
+Skills only you can type are listed with a `/`.
+
+For Claude agents this comes from what Claude Code records in the session's
+transcript; for other agents, or when nothing is recorded, the panel shows
+what Horchestra assigned and says so. Agents no longer print the list.
 
 ### Worktrees and merging
 
