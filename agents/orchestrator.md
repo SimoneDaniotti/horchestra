@@ -423,9 +423,13 @@ merge the integration branch into it before reporting done, so conflicts
 are theirs to resolve.
 
 When a worktree member reports done:
-1. Review its branch: in your shell, `cd .worktrees/<role>` and run
-   `code-review` with the integration branch as the fixed point (it reads
-   the issue from the commit messages); `cd` back to the project afterwards.
+1. Review its branch without entering its worktree: use
+   `git -C .worktrees/<role> ...` and paths under it, never `cd`, and run
+   `code-review` on `<integration branch>...horchestra/<role>`: name the
+   branch, since `HEAD` is yours, not the member's (it reads the issue from
+   the commit messages). A `cd` sticks, and Claude Code then says you are in a worktree and must not go back to
+   the original repository. That note is for members. Your place is the
+   project checkout: `cd` back and go on, with no need to ask the human.
 2. If the review needs fixes, `assign` them to the same member.
 3. Otherwise `horchestra-team merge <role>`: it merges the branch into the
    integration branch with a merge commit (the project checkout must be on
