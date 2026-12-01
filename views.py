@@ -349,12 +349,12 @@ def _graph_box(canvas, node, y, x, w):
 # ---- cycle graph ------------------------------------------------------------
 
 CYCLE_BOX_ROWS = 3  # side by side
-CYCLE_STACK_ROWS = 2  # stacked: just the titled frame
+CYCLE_STACK_ROWS = 2  # stacked: just the titled frame, plus the current phase's line
 CYCLE_MIN_BOX = 18  # narrower than this per box, the phases stack vertically
 
 
 def _cycle_box(canvas, item, y, x, w, selected, rows):
-    """A phase: its name, and on the right the subtasks done or the human's turn."""
+    """A phase: its name, and in the current one a line on what it is doing."""
     style = "sel_here" if selected and item["status"] == "now" else "sel" if selected else \
         "here" if item["status"] == "now" else "border"
     inner = w - 2
@@ -365,13 +365,8 @@ def _cycle_box(canvas, item, y, x, w, selected, rows):
     for i in range(1, rows - 1):
         canvas.put(y + i, x, "│" + " " * inner + "│", style)
     canvas.put(y + rows - 1, x, "╰" + "─" * inner + "╯", style)
-    note, note_style = ("! y y", "needs") if item["human"] else (item["progress"], "name")
-    if not note:
-        return
-    if rows > 2:
-        canvas.put(y + 1, x + 2, _fit(note, inner - 2), note_style)
-    elif len(title) + len(note) + 4 <= inner:
-        canvas.put(y, x + w - len(note) - 4, f" {note} ", note_style)
+    if item["note"]:
+        canvas.put(y + 1, x + 2, _fit(item["note"], inner - 2), "needs" if item["human"] else "name")
 
 
 def render_cycle(phases, width, selected=None):
@@ -399,7 +394,7 @@ def render_cycle(phases, width, selected=None):
     w = max(12, width - 2)
     y = 0
     for i, item in enumerate(phases):
-        rows = CYCLE_STACK_ROWS
+        rows = CYCLE_STACK_ROWS + bool(item["note"])
         if i:
             mid = 1 + w // 2
             canvas.put(y - 1, mid, "▼", "dim")

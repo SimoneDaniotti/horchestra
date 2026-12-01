@@ -194,16 +194,17 @@ class BoardTest(unittest.TestCase):
             return "\n".join("".join(r[1] for r in line[1]) if line[0] == "runs" else line[0]
                              for line in app.board_lines(34))
         self.assertNotIn("approve", text())
+        self.assertIn("agreeing goal and decisions", text().split("ALIGN")[1].splitlines()[1])
         fill(self.root, cycles.load(self.root, 1), goal="g", decisions="d")
         self.assertIn("! approve the alignment: y y", text())
-        self.assertIn("! y y", text().split("ALIGN")[1].splitlines()[0])
+        self.assertIn("! your approval: y y", text().split("ALIGN")[1].splitlines()[1])
         with cycles.editing(self.root, 1) as st:
             cycles.set_phase(st, "plan")
             cycles.add_subtask(st, "econ", "a", "c")
             cycles.add_subtask(st, "econ", "b", "c")
             cycles.set_phase(st, "implement")
             st["subtasks"][0]["status"] = "done"
-        self.assertIn("1/2", text().split("IMPLEMENT")[1].splitlines()[0])
+        self.assertIn("building · 1/2 done", text().split("IMPLEMENT")[1].splitlines()[1])
 
     def test_a_blocked_task_marks_its_agent(self):
         tasks.add(self.root, "econ", "rows")

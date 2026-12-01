@@ -231,6 +231,22 @@ def phase_progress(state, phase):
     return f"{sum(1 for s in subs if s['status'] in reached)}/{len(subs)}"
 
 
+def phase_note(board, phase):
+    """One short line on what the current phase is doing (it fits a narrow map)."""
+    state = board.cycle
+    if board.gate()[1]:
+        return "! your approval: y y"
+    if phase == "align":
+        return "agreeing goal and decisions"
+    progress = phase_progress(state, phase)
+    if phase == "plan":
+        if progress and not progress.startswith("0/"):
+            return f"subtasks · {progress} agreed"
+        return "agreeing goal and subtasks" if cycles.size(state) == "light" else "splitting into subtasks"
+    text, word = {"implement": ("building", "done"), "verify": ("reviewing", "verified")}.get(phase, ("", ""))
+    return f"{text} · {progress} {word}" if progress else text
+
+
 def cycle_phases(board):
     """One dict per phase for the cycle graph: title, state, skill line, chips, gate."""
     state = board.cycle
@@ -256,7 +272,7 @@ def cycle_phases(board):
         approve = cycles.human_gate(state, phase)
         out.append({"key": "phase:" + phase, "phase": phase, "title": phase.upper(),
                     "status": status, "skill": skill, "chips": line,
-                    "progress": phase_progress(state, phase) if status == "now" else "",
+                    "note": phase_note(board, phase) if status == "now" else "",
                     "human": status == "now" and human, "approves": approve,
                     "gate": gate if status == "now" else ""})
     return out
