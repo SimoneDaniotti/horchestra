@@ -919,15 +919,15 @@ def spawn_member(space, team, member, task=None):
     refresh_kit(team)
     role = member["role"]
     cwd = member_cwd(space, member)
+    kind = member.get("kind") or team.get("default_kind", "claude")
+    profile = load_profile(space, member)
+    args = member_args(space, member, profile)  # may refuse: before there is a pane
     pane = space.pane(role)
     if pane is None:
         pane_id = new_member_pane(space, cwd, role)
         hc.call("pane", "rename", pane_id, LABEL_PREFIX + role)
     else:
         pane_id = pane["pane_id"]
-    kind = member.get("kind") or team.get("default_kind", "claude")
-    profile = load_profile(space, member)
-    args = member_args(space, member, profile)
     if kind in PROFILE_KINDS:
         brief = member_brief(member, task)
         # Its team context and profile live in launch flags; restore re-applies them.
@@ -950,10 +950,27 @@ def spawn_member(space, team, member, task=None):
     return pane
 
 
+def limited(member):
+    """The limits and tools team.toml gives this member that only its launch args carry."""
+    return [key for key in ("writes", "mcps") if member.get(key)]
+
+
+def stop_member(space, role, log=print):
+    """Quit a member that runs without its limits; "" when it stopped, else a warning to show."""
+    pane = space.pane(role)
+    try:
+        if pane and pane.get("agent"):
+            quit_agent(pane["pane_id"])
+        return ""
+    except (TeamError, hc.HerdrError) as exc:
+        log(f"could not stop {role}, which runs without its limits: {exc}")
+        return " (STILL RUNNING without its limits: the human should close its pane)"
+
+
 def refuse_unenforced(member, kind=None):
     """A member never starts without the limits and tools team.toml gives it."""
     kind = kind or member["kind"]
-    lost = [key for key in ("writes", "mcps") if member.get(key)]
+    lost = limited(member)
     if lost and kind != "claude":
         raise TeamError(f"{member['role']}: {' and '.join(lost)} only work for Claude members, and it is a {kind} "
                         "member; drop them or use --kind claude")
@@ -1236,12 +1253,14 @@ def profile_line(space, member):
 
 
 def needs_reapply(space, member, st):
-    """A profile-launched Claude member that was restarted (not handed off)."""
+    """A member Herdr resumed without its launch args: its profile, or its limits, are gone."""
     kind = member.get("kind") or space.team.get("default_kind", "claude")
-    if kind != "claude" or not member.get("profile_applied"):
-        return False
     pane = space.pane(member["role"]) or {}
     before = st.get("terminals", {}).get(member["role"])
+    if limited(member):
+        return kind != "claude" or before != pane.get("terminal_id")
+    if kind != "claude" or not member.get("profile_applied"):
+        return False
     return bool(before) and before != pane.get("terminal_id")
 
 
@@ -1507,17 +1526,17 @@ def deliver(target, text, log=print, attempts=4):
     return ""
 
 
-def respawn_settled(space, role, log=print, wait=5.0):
+def respawn_settled(space, role, log=print, wait=5.0, force=False):
     """respawn(), retried once on a fresh pane list if a pane id went stale."""
     try:
-        respawn(space, role, log=log)
+        respawn(space, role, force=force, log=log)
     except hc.HerdrError as exc:
         if exc.code != "pane_not_found":
             raise
         log(f"{role}: pane list changed under us ({exc}); retrying")
         time.sleep(wait)
         space.refresh()
-        respawn(space, role, log=log)
+        respawn(space, role, force=force, log=log)
 
 
 def resumable(space, role, running):
@@ -1584,21 +1603,28 @@ def finish_restore(space, live, st, log=print):
     )
     # Herdr resumes with a plain `claude --resume`, which reuses the system
     # prompt recorded when each conversation began: re-apply role profiles.
-    reapplied, failed = [], []
+    reapplied, failed, stopped = [], [], []
     if from_record:
         note += f"Resumed from team.toml (Herdr had not): {', '.join(from_record)}. "
     for member in team["member"]:
         if member["role"] in live and member["role"] not in from_record and needs_reapply(space, member, st):
             try:
-                respawn_settled(space, member["role"], log=log)
+                # One without its limits is restarted even mid-turn.
+                respawn_settled(space, member["role"], log=log, force=bool(limited(member)))
                 reapplied.append(member["role"])
             except (TeamError, hc.HerdrError) as exc:
                 log(f"could not re-apply {member['role']}'s profile: {exc}")
-                failed.append(member["role"])
+                if limited(member):
+                    stopped.append(member["role"] + stop_member(space, member["role"], log))
+                else:
+                    failed.append(member["role"])
     if reapplied:
         note += f"Role profiles were re-applied to: {', '.join(reapplied)}. "
     note += open_tasks_note(space)
     note += memory_note(space)
+    if stopped:
+        note += (f"Stopped, because their write limits or MCPs could not be restored: {', '.join(stopped)} "
+                 "(fix team.toml or .orchestra/mcps, then `horchestra-team sync`). ")
     if failed:
         note += (f"Could not re-apply role profiles to: {', '.join(failed)} (they run "
                  "without their role instructions and skill rules; try "
@@ -1949,6 +1975,7 @@ def resume_launch(space, role, kind, session):
         launch = (orchestrator_args(space, space.team) if role == ORCHESTRATOR
                   else member_args(space, entry, load_profile(space, entry)))
         return ["--conversation", session, *launch]
+    refuse_unenforced(entry, kind)
     # codex resume [OPTIONS] [SESSION_ID]
     return ["resume", *[str(a) for a in entry.get("args", [])], session]
 
@@ -2497,7 +2524,20 @@ def cmd_sync(args):
     sync(space, near_pane=pane)
 
 
+class HireKept(TeamError):
+    """The member stays on the team although it did not finish starting."""
+
+
 def cmd_hire(args):
+    """Add a member; a hire that fails leaves no role files from the factory behind."""
+    if not getattr(args, "from_factory", None) or not ROLE_RE.match(args.role):
+        return hire(args)
+    space, _ = resolve_space(args.file)
+    with factory.undo_on_error(os.path.join(roles.roles_root(space.root), args.role), keep=HireKept):
+        return hire(args)
+
+
+def hire(args):
     if not ROLE_RE.match(args.role):
         raise TeamError("role must match [A-Za-z][A-Za-z0-9_-]{0,23}")
     if args.role.lower() == ORCHESTRATOR:
@@ -2605,7 +2645,7 @@ def cmd_hire(args):
                 team.pop("integration_branch", None)
             save(space.team_file, team)
             raise
-        raise TeamError(
+        raise HireKept(
             f"{args.role} stays on the team (pane {kept}) but did not finish starting: {exc}. "
             f"Answer the agent's prompt in pane {kept} if it shows one, then run "
             "`horchestra-team sync`") from exc
@@ -3119,22 +3159,27 @@ def factory_upgrade(args, path):
     name = entry["factory"].partition("@")[0]
     dest = os.path.join(roles.roles_root(space.root), entry["role"])
     before = factory.read_marker(dest).get("card") or {}
-    card, ver, notes = factory.install_role(path, name, dest)
-    factory.apply_card(entry, card, before)
-    if card.get("model") != before.get("model"):
-        own = entry.get("args") or []
-        if own == (["--model", before["model"]] if before.get("model") else []):
-            entry["args"] = ["--model", card["model"]] if card.get("model") else []
-        else:
-            notes.append(f"the card's model is now {card.get('model') or 'not set'}; this project's args stay {own}")
-    if card.get("kind") and card["kind"] != entry.get("kind"):
-        notes.append(f"the card's kind is now {card['kind']}; fire and re-hire {entry['role']} to change it")
-    entry["factory"] = f"{name}@{ver}"
-    save(space.team_file, space.team)
+    kind = entry.get("kind") or space.team.get("default_kind", "claude")
+    with factory.undo_on_error(dest):
+        card, ver, notes = factory.install_role(path, name, dest)
+        factory.apply_card(entry, card, before)
+        if card.get("model") != before.get("model"):
+            own = entry.get("args") or []
+            if own == (["--model", before["model"]] if before.get("model") else []):
+                entry["args"] = ["--model", card["model"]] if card.get("model") else []
+            else:
+                notes.append(f"the card's model is now {card.get('model') or 'not set'}; this project's args stay {own}")
+        if card.get("kind") and card["kind"] != kind:
+            notes.append(f"the card's kind is now {card['kind']}; fire and re-hire {entry['role']} to change it")
+        entry["factory"] = f"{name}@{ver}"
+        validate_entry(space.team, entry, space.root, f"upgrade {entry['role']}")
+        load_profile(space, entry)  # a card that clashes with this team fails before anything is saved
+        save(space.team_file, space.team)
     factory_use(space, entry["role"], entry["factory"])
     for note in notes:
         print(f"note: {note}")
-    print(f"{entry['role']} now uses {name}@{ver}; `horchestra-team respawn {entry['role']}` applies it")
+    how = f"`horchestra-team respawn {entry['role']}`" if kind == "claude" else f"firing and re-hiring {entry['role']}"
+    print(f"{entry['role']} now uses {name}@{ver}; {how} applies it")
 
 
 def _caller_is_agent():
@@ -4272,7 +4317,7 @@ def main(argv=None):
         if name == "done":
             finish.add_argument("--evidence", help="files, test command and result (required for cycle work)")
         finish.set_defaults(func=cmd_finish)
-    factory_p = sub.add_parser("factory", help="the home repo of role prompts, skills and MCPs teams are staffed from")
+    factory_p = sub.add_parser("factory", help="the home repo of role prompts, skills and orchestrator rules teams are staffed from")
     factory_sub = factory_p.add_subparsers(dest="action")
     factory_sub.add_parser("show", help="roles in the factory and who uses them")
     finit = factory_sub.add_parser("init", help="create the factory (human), optionally from a project's roles")

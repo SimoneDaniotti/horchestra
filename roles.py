@@ -451,7 +451,10 @@ def read_mcps(team_root, names):
                 data = json.load(fh)
         except (OSError, ValueError) as exc:
             raise RoleError(f"MCP {name!r}: cannot read {file}: {exc}") from exc
-        servers.update(data.get("mcpServers", data))
+        found = data.get("mcpServers", data) if isinstance(data, dict) else None
+        if not isinstance(found, dict):
+            raise RoleError(f"MCP {name!r}: {file} must hold {{\"mcpServers\": {{...}}}}")
+        servers.update(found)
     return servers
 
 

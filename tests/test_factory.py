@@ -13,6 +13,7 @@ import cycles
 import retros
 import factory
 import tasks
+import team
 import writes_guard
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -95,10 +96,52 @@ class FactoryModuleTest(unittest.TestCase):
             self.assertEqual(fh.read(), "v2")
         with open(os.path.join(own, "ours", "SKILL.md")) as fh:
             self.assertEqual(fh.read(), "the project's version")
-        self.assertIn("kept the project's own skill ours", notes)
+        self.assertIn("kept the project's own ours", notes)
         self.assertFalse(os.path.exists(os.path.join(dest, "CLAUDE.md")))
         factory.install_role(self.path, "econ", dest)  # and again: the project's skills still stay
         self.assertEqual(factory.skill_names(dest), ["deck-check", "ours", "project-only"])
+
+    def test_what_the_project_edited_stays(self):
+        write(os.path.join(self.path, "skills", "stats", "SKILL.md"), "v1")
+        seed_role(self.path, skills=["stats"])
+        write(os.path.join(self.path, "roles", "econ", "CLAUDE.md"), "v1")
+        dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
+        factory.install_role(self.path, "econ", dest)
+        edited = [os.path.join(dest, "CLAUDE.md"), os.path.join(dest, ".claude", "skills", "stats", "SKILL.md")]
+        for file in edited:
+            write(file, "edited here")
+        write(os.path.join(self.path, "skills", "stats", "SKILL.md"), "v2")
+        os.remove(os.path.join(self.path, "roles", "econ", "CLAUDE.md"))
+        for _ in range(2):
+            _, _, notes = factory.install_role(self.path, "econ", dest)
+            for file in edited:
+                with open(file) as fh:
+                    self.assertEqual(fh.read(), "edited here")
+        write(os.path.join(dest, "ROLE.md"), "my own prompt")
+        with self.assertRaisesRegex(factory.FactoryError, "ROLE.local.md"):
+            factory.install_role(self.path, "econ", dest)
+
+    def test_an_old_marker_is_refused(self):
+        seed_role(self.path, skills=[])
+        dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
+        write(os.path.join(dest, "ROLE.md"), "old")
+        write(os.path.join(dest, factory.MARKER), "econ@abc1234\n")
+        with self.assertRaisesRegex(factory.FactoryError, "older Horchestra"):
+            factory.install_role(self.path, "econ", dest)
+
+    def test_a_skill_that_matches_again_is_shared_again(self):
+        folder = os.path.join(self.tmp, "proj", "odd")
+        write(os.path.join(folder, "ROLE.md"), "odd")
+        skill = os.path.join(folder, ".claude", "skills", "stats", "SKILL.md")
+        write(os.path.join(self.path, "skills", "stats", "SKILL.md"), "shared")
+        write(skill, "differs")
+        factory.import_role(self.path, folder, "odd", {"role": "odd"})
+        self.assertEqual(factory.skill_names(os.path.join(self.path, "roles", "odd")), ["stats"])
+        self.assertIn("Skills: stats", factory.catalog(self.path))
+        write(skill, "shared")
+        factory.import_role(self.path, folder, "odd", {"role": "odd"})
+        self.assertEqual(factory.skill_names(os.path.join(self.path, "roles", "odd")), [])
+        self.assertEqual(factory.read_role(self.path, "odd")["skills"], ["stats"])
 
     def test_a_projects_own_claude_md_stays(self):
         seed_role(self.path, skills=[])
@@ -218,11 +261,63 @@ class FactoryJourneyTest(JourneyCase):
         self.assertEqual(self.team_data()["member"], [])
         self.assertEqual(self.herdr.launches, [])
 
+    def test_a_failed_hire_leaves_the_role_folder_as_it_was(self):
+        seed_role(self.factory, skills=[], kind="agy")
+        folder = os.path.join(self.project, ".orchestra", "roles", "econ")
+        self.refused("hire", "econ", "--from-factory", "--task", "t", "--writes", "out/")
+        self.assertFalse(os.path.exists(folder))
+        write(os.path.join(folder, "ROLE.local.md"), "facts")
+        self.refused("hire", "econ", "--from-factory", "--task", "t", "--writes", "out/")
+        self.assertEqual(os.listdir(folder), ["ROLE.local.md"])
+
+    def test_an_upgrade_that_clashes_with_the_team_changes_nothing(self):
+        self.hire("econ", "t", "--from-factory", "--deny-skill", "tdd")
+        before = self.member("econ")
+        seed_role(self.factory, skills=[], uses_skills=["tdd"], call_when="new")
+        factory.commit(self.factory, "clash")
+        self.refused("factory", "upgrade", "econ")
+        self.assertEqual(self.member("econ"), before)
+
+    def test_an_mcp_file_of_the_wrong_shape_is_a_message(self):
+        write(os.path.join(self.project, ".orchestra", "mcps", "odd.json"), "[]")
+        self.assertIn("must hold", self.refused("hire", "x", "--task", "t", "--mcp", "odd"))
+
     def test_a_hand_edited_member_never_starts_without_its_limits(self):
         with open(self.team_file, "a") as fh:
             fh.write('\n[[member]]\nrole = "x"\nkind = "agy"\ntask = "t"\nwrites = ["outputs/"]\n')
+        panes = len(self.herdr.panes)
         self.assertIn("only work for Claude members", self.refused("sync"))
         self.assertEqual(self.herdr.launches, [])
+        self.assertEqual(len(self.herdr.panes), panes)
+
+    def test_a_codex_conversation_is_not_resumed_without_its_limits(self):
+        space = team.Space(self.ws, self.team_file, self.team_data())
+        space.team["member"].append({"role": "x", "kind": "codex", "writes": ["out/"]})
+        with self.assertRaises(team.TeamError):
+            team.resume_launch(space, "x", "codex", "abc")
+
+    def resumed_by_herdr(self, member, respawn):
+        """finish_restore() after Herdr resumed this member by itself."""
+        space = team.Space(self.ws, self.team_file, self.team_data())
+        space.entry("econ").update(member)
+        st = {"terminals": {}, "orch_resumed": False}
+        with mock.patch.object(team, "respawn", respawn), mock.patch.object(team, "quit_agent") as quit_agent, \
+                mock.patch.object(team, "deliver"):
+            team.finish_restore(space, {"orchestrator", "econ"}, st, log=lambda _m: None)
+        return quit_agent
+
+    def test_a_restart_puts_limits_back_or_stops_the_member(self):
+        pane = self.hire("econ", "t")
+        calls = []
+        ok = lambda space, role, force=False, log=None: calls.append((role, force))  # noqa: E731
+        self.resumed_by_herdr({"writes": ["out/"], "profile_applied": False}, ok).assert_not_called()
+        self.assertEqual(calls, [("econ", True)])
+
+        def fail(*_args, **_kw):
+            raise team.TeamError("MCP missing")
+
+        self.resumed_by_herdr({"writes": ["out/"]}, fail).assert_called_once_with(pane)
+        self.resumed_by_herdr({}, fail).assert_not_called()
 
     def test_an_upgrade_takes_the_new_card_and_keeps_the_projects_choices(self):
         self.hire("econ", "t", "--from-factory", "--reporting", "only when done")

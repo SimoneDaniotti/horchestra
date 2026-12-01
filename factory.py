@@ -23,7 +23,8 @@ and records its version (`<role>@<commit>`). Retro proposals are left as
 uncommitted changes for the human to accept or reject.
 """
 
-import filecmp
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -165,15 +166,11 @@ def skill_names(folder):
         return []
 
 
-def same_tree(a, b):
-    """Whether two skill folders hold the same files."""
-    def files(folder):
-        return {os.path.relpath(os.path.join(base, n), folder): os.path.join(base, n)
-                for base, _, names in os.walk(folder) for n in names
-                if "__pycache__" not in base and n != ".DS_Store"}
-
-    left, right = files(a), files(b)
-    return left.keys() == right.keys() and all(filecmp.cmp(left[n], right[n], shallow=False) for n in left)
+def tree_files(folder):
+    """{relative path: path} of a folder's files, without caches."""
+    return {os.path.relpath(os.path.join(base, n), folder): os.path.join(base, n)
+            for base, _, names in os.walk(folder) for n in names
+            if "__pycache__" not in base and n != ".DS_Store"}
 
 
 def import_role(path, folder, name, member):
@@ -198,10 +195,13 @@ def import_role(path, folder, name, member):
         common = os.path.join(path, "skills", skill)
         if not os.path.isdir(common):
             _copy_tree(src, common)
-        if same_tree(src, common):
+        own = os.path.join(dst, ".claude", "skills", skill)
+        if digest(src) == digest(common):
             shared.append(skill)
+            shutil.rmtree(own, ignore_errors=True)  # a differing copy from an earlier import
         else:
-            _copy_tree(src, os.path.join(dst, ".claude", "skills", skill))
+            _copy_tree(src, own)
+            shared = [s for s in shared if s != skill]
     args = [str(a) for a in member.get("args") or []]
     model = args[args.index("--model") + 1] if "--model" in args[:-1] else None
     found = {"purpose": data.get("purpose") or member.get("call_when") or member.get("task", "")[:200],
@@ -213,58 +213,107 @@ def import_role(path, folder, name, member):
 
 
 def read_marker(dest):
-    """What a project role folder got from the factory last time ({} when nothing, or an old marker)."""
+    """What a project role folder got from the factory last time ({} when nothing)."""
     try:
         with open(os.path.join(dest, MARKER)) as fh:
             data = json.load(fh)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        # Written before the marker recorded files: what came from the factory cannot be told apart.
+        raise FactoryError(f"{dest} was installed by an older Horchestra; move that folder away (keep its "
+                           f"{LOCAL_MD}), fire the member and hire it again")
+    return data
+
+
+def digest(path):
+    """A fingerprint of a file, or of every file in a folder; None when it is gone."""
+    if os.path.isfile(path):
+        files = [path]
+    elif os.path.isdir(path):
+        files = sorted(tree_files(path).values())
+    else:
+        return None
+    out = hashlib.sha256()
+    for file in files:
+        with open(file, "rb") as fh:
+            data = fh.read()
+        out.update(f"{os.path.relpath(file, path)}\0{len(data)}\0".encode() + data)
+    return out.hexdigest()
+
+
+@contextlib.contextmanager
+def undo_on_error(dest, keep=()):
+    """Put a project role folder back as it was when the block fails (except with a `keep` error)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        saved = os.path.join(tmp, "role")
+        existed = os.path.isdir(dest)
+        if existed:
+            shutil.copytree(dest, saved, symlinks=True)
+        try:
+            yield
+        except keep or ():
+            raise
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)
+            if existed:
+                shutil.copytree(saved, dest, symlinks=True)
+            raise
 
 
 def install_role(path, name, dest):
     """Copy a factory role into a project role folder; returns (card, version, notes).
 
-    The project's own layer survives: ROLE.local.md, skills it added, and a
-    CLAUDE.md the factory did not bring. The marker records what came from
-    the factory, so an upgrade replaces only that.
+    The marker records what came from the factory, with a fingerprint, so an
+    upgrade replaces only that. The project's own layer survives:
+    ROLE.local.md, files and skills it added, and ones it edited since.
     """
     _require(path)
     card = read_role(path, name)
-    if os.path.isfile(os.path.join(dest, "ROLE.md")) and not os.path.isfile(os.path.join(dest, MARKER)):
+    before = read_marker(dest)
+    if os.path.isfile(os.path.join(dest, "ROLE.md")) and not before:
         raise FactoryError(f"{dest} holds a project role that did not come from the factory; "
                            "pick another role name, or move that folder first")
-    before, notes, role = read_marker(dest), [], role_dir(path, name)
-    sources = {s: os.path.join(path, "skills", s) for s in card.get("skills") or []}
-    missing = [s for s, src in sources.items() if not os.path.isfile(os.path.join(src, "SKILL.md"))]
-    if missing:
-        notes.append(f"the factory has no skills/{', skills/'.join(missing)}; {name} starts without them")
-    sources = {s: src for s, src in sources.items() if s not in missing}
-    sources.update({s: os.path.join(role, ".claude", "skills", s) for s in skill_names(role)})
-    os.makedirs(dest, exist_ok=True)
-    shutil.copy2(os.path.join(role, "ROLE.md"), os.path.join(dest, "ROLE.md"))
-    files = []
+    notes, role = [], role_dir(path, name)
+    sources = {"ROLE.md": os.path.join(role, "ROLE.md")}
     if os.path.isfile(os.path.join(role, "CLAUDE.md")):
-        if os.path.isfile(os.path.join(dest, "CLAUDE.md")) and "CLAUDE.md" not in before.get("files", []):
-            notes.append("kept the project's own CLAUDE.md for this role")
+        sources["CLAUDE.md"] = os.path.join(role, "CLAUDE.md")
+    for skill in card.get("skills") or []:
+        src = os.path.join(path, "skills", skill)
+        if os.path.isfile(os.path.join(src, "SKILL.md")):
+            sources[os.path.join(".claude", "skills", skill)] = src
         else:
-            shutil.copy2(os.path.join(role, "CLAUDE.md"), os.path.join(dest, "CLAUDE.md"))
-            files.append("CLAUDE.md")
-    elif "CLAUDE.md" in before.get("files", []) and os.path.isfile(os.path.join(dest, "CLAUDE.md")):
-        os.remove(os.path.join(dest, "CLAUDE.md"))
-    skills = os.path.join(dest, ".claude", "skills")
-    for old in before.get("skills", []):
-        shutil.rmtree(os.path.join(skills, old), ignore_errors=True)
-    installed = []
-    for skill, src in sources.items():
-        if os.path.isdir(os.path.join(skills, skill)):
-            notes.append(f"kept the project's own skill {skill}")
+            notes.append(f"the factory has no skills/{skill}; {name} starts without it")
+    for skill in skill_names(role):
+        sources[os.path.join(".claude", "skills", skill)] = os.path.join(role, ".claude", "skills", skill)
+    brought = before.get("files", {})
+    if before and digest(os.path.join(dest, "ROLE.md")) not in (None, brought.get("ROLE.md")):
+        raise FactoryError(f"{os.path.join(dest, 'ROLE.md')} was edited in this project: move the changes to "
+                           f"{LOCAL_MD} next to it, and put the factory's text back, then try again")
+    installed = {}
+    for rel in {**brought, **sources}:
+        target = os.path.join(dest, rel)
+        mine = digest(target)
+        if mine is not None and mine != brought.get(rel):
+            notes.append(f"kept the project's own {os.path.basename(rel)}")
             continue
-        _copy_tree(src, os.path.join(skills, skill))
-        installed.append(skill)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        elif mine is not None:
+            os.remove(target)
+        if rel not in sources:
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.isdir(sources[rel]):
+            _copy_tree(sources[rel], target)
+        else:
+            shutil.copy2(sources[rel], target)
+        installed[rel] = digest(target)
     ver = version(path)
     with open(os.path.join(dest, MARKER), "w") as fh:
-        json.dump({"role": f"{name}@{ver}", "skills": installed, "files": files, "card": card}, fh, indent=2)
+        json.dump({"role": f"{name}@{ver}", "files": installed, "card": card}, fh, indent=2)
     return card, ver, notes
 
 
@@ -350,6 +399,8 @@ def users(path, name):
 def rules(path, project):
     """Rule files this project's orchestrator reads: the general ones, then its own project's."""
     out = []
+    if not exists(path):
+        return out
     for folder in (os.path.join(path, "orchestrator"), os.path.join(path, "orchestrator", project_key(project))):
         try:
             names = sorted(os.listdir(folder))
@@ -378,7 +429,7 @@ def catalog(path=None):
         seat = " ".join(x for x in (data.get("kind"), data.get("model")) if x)
         if seat:
             out.append(f"- Seat: {seat}")
-        skills = (data.get("skills") or []) + (data.get("uses_skills") or [])
+        skills = (data.get("skills") or []) + skill_names(role_dir(path, name)) + (data.get("uses_skills") or [])
         if skills:
             out.append(f"- Skills: {', '.join(dict.fromkeys(skills))}")
         if data.get("needs"):
