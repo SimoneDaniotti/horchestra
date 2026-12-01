@@ -314,16 +314,37 @@ CLAUDE_PROMPT = """╭───────────────────�
 
 class PermissionPromptTest(unittest.TestCase):
     def test_reads_an_antigravity_prompt(self):
-        request, options, cursor = team.permission_prompt(AGY_PROMPT)
+        request, options, cursor, unseen = team.permission_prompt(AGY_PROMPT)
         self.assertIn("Requesting permission for: uv run python outputs/audit/c8/replicate_c8.py", request)
         self.assertIn("Reason: the auto-run safety check did not complete", request)
         self.assertNotIn("Ran 3 commands", request)
         self.assertEqual((len(options), cursor, team._always_option(options)), (4, 1, 2))
 
     def test_reads_a_claude_prompt(self):
-        request, options, cursor = team.permission_prompt(CLAUDE_PROMPT)
+        request, options, cursor, _ = team.permission_prompt(CLAUDE_PROMPT)
         self.assertEqual(request, "Bash command rm -rf build Do you want to proceed?")
         self.assertEqual((cursor, team._always_option(options)), (2, 2))
+
+    def unseen(self, *command):
+        return team.permission_prompt(AGY_PROMPT.replace("uv run python outputs/audit/c8/replicate_c8.py",
+                                                         "\n   ".join(command)))[3]
+
+    def test_a_command_with_its_own_rules_is_read_whole(self):
+        screen = AGY_PROMPT.replace("uv run python", "rm -rf data\n   ---\n   ======================\n   uv run python")
+        self.assertIn("rm -rf data", team.permission_prompt(screen)[0])
+
+    def test_every_way_of_hiding_lines_is_noticed(self):
+        for line in ("⋯ (59 lines hidden)", "… +1 line", "… +12 lines (ctrl+o to expand)", "⋯ 1,200 lines", "[truncated]",
+                     "... 3 more lines", "(4 lines omitted)"):
+            self.assertEqual(self.unseen("python -c 'x", line), "lines of it are hidden", line)
+
+    def test_a_command_about_lines_is_not_hidden(self):
+        for line in ("tail -n +10 lines.txt", "echo 59 lines hidden", "head -20 x | wc -l", "grep truncated log.txt"):
+            self.assertEqual(self.unseen(line), "", line)
+
+    def test_a_request_taller_than_the_screen_is_not_all_seen(self):
+        screen = AGY_PROMPT[AGY_PROMPT.index("Requesting"):]
+        self.assertEqual(team.permission_prompt(screen)[3], "its start is not on screen")
 
     def test_other_numbered_lists_are_not_prompts(self):
         self.assertIsNone(team.permission_prompt("Plan:\n1. Install deps\n2. Run tests"))
@@ -353,6 +374,30 @@ class PermissionAnswerTest(JourneyCase):
         self.assertIn("uv run python outputs/audit/c8/replicate_c8.py", note)
         self.assertIn("horchestra-team approve fe` (or `--always`", note)
         self.assertIn("horchestra-team deny fe", note)
+
+    def test_a_long_request_is_whole_in_a_file_the_note_names(self):
+        command = "uv run python outputs/audit/c8/replicate_c8.py " + " ".join(f"--arg{n}" for n in range(120))
+        self.herdr.set_screen(self.fe, AGY_PROMPT.replace("uv run python outputs/audit/c8/replicate_c8.py", command))
+        self.fire_hook()
+        note, = self.notes()
+        self.assertIn("CUT SHORT", note)
+        path = note.split("read all of it in ")[1].split(".txt")[0] + ".txt"
+        with open(path) as fh:
+            self.assertIn("--arg119", fh.read())
+        self.ok("approve", "fe")
+
+    def test_a_request_with_hidden_lines_cannot_be_approved_from_here(self):
+        hidden = AGY_PROMPT.replace("replicate_c8.py\n", "replicate_c8.py\n   ⋯ (59 lines hidden)\n")
+        self.herdr.set_screen(self.fe, hidden)
+        self.fire_hook()
+        note, = self.notes()
+        self.assertIn("lines of it are hidden", note)
+        for extra in ([], ["--always"]):
+            code, _, err = self.run_team("approve", "fe", *extra)
+            self.assertEqual(code, 1)
+            self.assertIn("script file", err)
+        self.assertEqual([k for p, k in self.herdr.sent_keys if p == self.fe], [])
+        self.ok("deny", "fe")
 
     def test_no_note_without_a_prompt_on_screen(self):
         self.herdr.set_screen(self.fe, "Plan:\n1. Install deps")

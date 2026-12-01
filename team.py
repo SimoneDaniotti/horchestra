@@ -879,6 +879,8 @@ TASK_HOWTO = (
     "orchestrator and updates the map, so there is no need to message it as well. "
     "If you cannot finish it (missing access, a decision outside your role), run "
     "`horchestra-team blocked N \"<why>\"` and stop. "
+    "Run every `horchestra-team` command on its own, never joined to another with && or ;: "
+    "a joined command needs a permission that the plain one does not. "
 )
 
 REPORT_HOWTO = (
@@ -2588,10 +2590,13 @@ def cmd_answer(args):
     found = permission_prompt(hc.read_text(pane["pane_id"], lines=PROMPT_CONTEXT + 10, source="detection"))
     if not found:
         raise TeamError(f"{role} is not waiting on a permission prompt")
-    request, options, cursor = found
+    request, options, cursor, unseen = found
     if args.deny:
         keys, what = ["escape"], "denied"
     else:
+        if unseen:
+            raise TeamError(f"not all of {role}'s request can be seen ({unseen}), so it is not approved from here: deny it "
+                            "and ask for a script file, or let the human answer in its pane")
         target = _always_option(options) if args.always else 1
         if target is None:
             raise TeamError(f"{role}'s prompt has no \"always allow\" option; approve it once instead")
@@ -4323,8 +4328,13 @@ NUDGE_EVERY = 600  # at most one notice per task per this many seconds
 IDLE_STATES = ("idle", "done")
 # A permission menu line: optional cursor, number, label ("> 1. Yes, run command").
 PROMPT_OPTION_RE = re.compile(r"^\s*(?:│\s*)?([>❯›])?\s*(\d)\.\s+(\S.*?)\s*│?\s*$")
-PROMPT_CONTEXT = 14  # lines above the menu searched for the request
-PROMPT_CHARS = 500  # request text passed to the orchestrator
+PROMPT_CONTEXT = 80  # lines above the menu searched for the request
+PROMPT_CHARS = 500  # longer requests go to a file, which the notice names
+# A line of the request that stands for lines the screen does not show, e.g. "⋯ (59 lines hidden)" or "… +12 lines".
+HIDDEN_RE = re.compile(r"[\[(]?([…⋯.]+ ?)?[\[(]*([+…⋯.]+ ?)?[\d,]+ (more |hidden )?lines?"
+                       r"( (hidden|omitted|collapsed|not shown|truncated|more))?[\])]*(\s*\(.*to .*\))?"
+                       r"|[\[(…⋯ .]*(truncated|output omitted)[\])…⋯ .]*", re.I)
+BOX_TOP_RE = re.compile(r"[╭┌].*|[─━═]{20,}")
 
 
 def event_pane_status(raw):
@@ -4358,7 +4368,10 @@ def team_of_pane(pane):
 
 
 def permission_prompt(text):
-    """(request, options, cursor) when `text` ends on a permission prompt, else None.
+    """(request, options, cursor, unseen) when `text` ends on a permission prompt, else None.
+
+    `unseen` says why part of the request is not on screen ("" when all of it
+    is): then nobody can judge it from here, so it is never approved from here.
 
     A prompt is a numbered menu whose first option is "Yes" (Claude and
     Antigravity both draw one); `options` maps number -> label, `cursor` is
@@ -4380,16 +4393,34 @@ def permission_prompt(text):
             cursor = number
     if first is None or not options.get(1, "").lower().startswith("yes"):
         return None
-    above = []
+    above, unseen = [], "its start is not on screen"
     for line in reversed(lines[max(0, first - PROMPT_CONTEXT):first]):
         line = line.strip().strip("│").strip()
-        if line and set(line) <= set("─━-═╭╮ "):  # a rule or box top: the request starts below
+        if BOX_TOP_RE.fullmatch(line):  # the prompt's own box: a command's --- or === does not end the request
             if above:
+                unseen = ""
                 break
             continue
         above.insert(0, line)
-    request = " ".join(part for part in above if part)[:PROMPT_CHARS]
-    return request, options, cursor or 1
+    if not unseen and any(HIDDEN_RE.fullmatch(line) for line in above):
+        unseen = "lines of it are hidden"
+    return " ".join(part for part in above if part), options, cursor or 1, unseen
+
+
+def permission_file(pane_id):
+    return os.path.join(STATE_DIR, "permissions", re.sub(r"[^A-Za-z0-9_-]", "_", pane_id) + ".txt")
+
+
+def request_text(request, pane_id):
+    """The request for the notice: whole when short, else its start and the file that holds all of it."""
+    if len(request) <= PROMPT_CHARS:
+        return request or "(see its pane)"
+    path = permission_file(pane_id)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as fh:
+        fh.write(request + "\n")
+    os.replace(path + ".tmp", path)
+    return f"{request[:PROMPT_CHARS]}… CUT SHORT, read all of it in {path}"
 
 
 def _always_option(options):
@@ -4408,12 +4439,16 @@ def blocked_notice(space, role, pane_id):
     orch = space.pane(ORCHESTRATOR)
     if not found or not orch or not orch.get("agent"):
         return
-    request, options, _ = found
+    request, options, _, unseen = found
     always = " (or `--always` to allow it for the rest of its conversation)" if _always_option(options) else ""
-    note = (f"[horchestra] {role} is waiting for permission: {request or '(see its pane)'}. "
-            f"If this is within {role}'s brief and safe, run `horchestra-team approve {role}`{always}; "
-            f"otherwise run `horchestra-team deny {role}` and message it why. Anything destructive, "
-            f"a push, or outside the project: ask the human with `horchestra-team report --needs-you`.")
+    if unseen:
+        advice = (f"Not all of it can be seen ({unseen}), so `approve` refuses it: run `horchestra-team deny {role}` "
+                  "and ask it to put the command in a script file you can read, or ask the human to answer in its pane.")
+    else:
+        advice = (f"If this is within {role}'s brief and safe, run `horchestra-team approve {role}`{always}; "
+                  f"otherwise run `horchestra-team deny {role}` and message it why. Anything destructive, "
+                  f"a push, or outside the project: ask the human with `horchestra-team report --needs-you`.")
+    note = f"[horchestra] {role} is waiting for permission: {request_text(request, pane_id)}. {advice}"
     try:
         prompt(orch["pane_id"], note)
     except hc.HerdrError as exc:
