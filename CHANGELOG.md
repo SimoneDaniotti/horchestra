@@ -63,6 +63,17 @@
   is told.
 - Antigravity conversations are recorded for the retro even without Herdr's
   `antigravity-cli` integration.
+- The orchestrator runs on Claude's most capable model (`fable`), also
+  when started by hand, unless `[orchestrator] args` or `--model` names another.
+- team.toml keeps team-wide lists (`deny_skills`, `agy_allow`) on every save,
+  and commands that save at the same time keep each other's changes.
+- A cycle only leaves the phase whose gate was checked, and a subtask whose
+  task never arrived can be assigned again.
+- A restart note waits for a draft as well as a dialog.
+- Permission requests reach the orchestrator whole; one whose command is
+  partly hidden on screen cannot be approved from there.
+- Times are right in summer; `CODEX_HOME` is honoured; `respawn fe` finds `FE`;
+  wrong numbers print a message instead of a traceback.
 - `horchestra-team handover`: at half context the orchestrator's conversation
   is cleared and a fresh one continues from plan.md.
 - A calmer map: agents and cycle only. Cards show name and status (a second
