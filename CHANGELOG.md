@@ -42,6 +42,13 @@
   question, and the human's *Approve* is read from the orchestrator's transcript
   and checked against the plan's fingerprint. Typed chat still never counts.
   `cycle ask` refuses in a session launched before the hook existed.
+- Plans: each subtask names the files it may write (`--files`), and the gate
+  refuses overlaps between owners that could run at once; a fresh reviewer's
+  answers are recorded with `cycle review` before the human approves.
+- `prove-checks`, a skill for verifier members: break the work on purpose and
+  report the acceptance checks that do not notice.
+- `horchestra-team handover`: at half context the orchestrator's conversation
+  is cleared and a fresh one continues from plan.md.
 - A calmer map: agents and cycle only. Cards show name and status (a second
   line only when blocked or needing you), phase boxes shrink to a frame (the
   current one says what it is doing, e.g. `building · 5/7 done`), and tasks (`o`), details (`i`) and activity (`t`) are

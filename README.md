@@ -493,7 +493,7 @@ advance` enforces:
 | Phase | Skill | Leaves when |
 |---|---|---|
 | align | `/grill-with-docs` | Goal and Decisions are written, and you approve |
-| plan | `/to-tickets` | every subtask has an owner, a deliverable and an acceptance check, its owner agreed (`cycle agree`), plan.md and `.orchestra/cycles/<NNN>.json` are committed, and you approve: that commit is tagged `prereg/<NNN>-<slug>` |
+| plan | `/to-tickets` | every subtask has an owner, a deliverable, an acceptance check and the files it may write (no two owners share one at once), a fresh reviewer answered four questions about the plan (`cycle review`), its owner agreed (`cycle agree`), plan.md and `.orchestra/cycles/<NNN>.json` are committed, and you approve: that commit is tagged `prereg/<NNN>-<slug>` |
 | implement | `tdd` (members) | every subtask is done: its `--check-cmd` passes (or, without one, `--evidence`); moves on by itself |
 | verify | `code-review` | every subtask is verified, which re-runs its check; full: you accept the results, light: closes by itself |
 
@@ -525,6 +525,21 @@ Code's own cleanup (after `cleanupPeriodDays`, 30 by default) cannot delete
 them before a retro reads them. `horchestra-team cycle sessions` shows
 where each one is. `retro close` deletes the copies, and `retro close
 --keep-transcripts` keeps them.
+
+**Proving the checks.** A member named `verifier` (or hired with `--verifier`)
+also gets Horchestra's own `prove-checks` skill: in its own checkout it breaks
+each subtask's work on purpose and reports every acceptance check that still
+passes. It never fixes anything.
+
+**Handover.** In implement and verify, when the orchestrator's context is half
+full, Horchestra tells it once to run `horchestra-team handover "<done; next>"`.
+The note goes into plan.md, its conversation is cleared (`/clear`, in the same
+pane) and a fresh session continues from the plan. The old conversation stays
+on disk for the retro. Nothing is cleared while it is busy, asks you something,
+or you are typing. The window is taken as 1M tokens; set `context_window` under
+`[orchestrator]` in team.toml for another.
+
+Cycles started before these rules keep the ones they were planned with.
 
 The words you settle during `/grill-with-docs` go into the project's
 `GLOSSARY.md` (and decisions into `docs/adr/`). They last across cycles:
