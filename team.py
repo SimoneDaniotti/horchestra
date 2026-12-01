@@ -1179,6 +1179,7 @@ def member_cwd(space, member):
 
 
 def spawn_member(space, team, member, task=None):
+    refresh_kit(team)
     role = member["role"]
     cwd = member_cwd(space, member)
     pane = space.pane(role)
@@ -1290,6 +1291,7 @@ def respawn(space, role, force=False, log=print):
         raise TeamError(f"{role} has no recorded session id to resume")
     if pane.get("agent_status") == "working" and not force:
         raise TeamError(f"{role} is working; wait until it is idle or pass --force")
+    refresh_kit(space.team)
     if is_orch:
         launch = orchestrator_args(space, space.team)
     else:
@@ -2152,6 +2154,7 @@ def session_on_disk(kind, session):
 
 def resume_launch(space, role, kind, session):
     """Launch args that resume `session` with the role's current profile."""
+    refresh_kit(space.team)
     entry = space.entry(role)
     if kind == "claude":
         launch = (orchestrator_args(space, space.team) if role == ORCHESTRATOR
@@ -2769,6 +2772,7 @@ def cmd_hire(args):
         if getattr(args, key, None):
             member[key] = getattr(args, key)
     validate_entry(team, member, space.root, f"hire {args.role}")
+    refresh_kit(team)
     load_profile(space, member)  # fail before touching team.toml
     if member["kind"] in PROFILE_KINDS:
         check = roles.check_agy_agent_file if member["kind"] == "agy" else roles.check_agent_file
