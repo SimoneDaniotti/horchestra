@@ -41,6 +41,7 @@
   Claude phone app: `horchestra-team cycle ask` gives the orchestrator the
   question, and the human's *Approve* is read from the orchestrator's transcript
   and checked against the plan's fingerprint. Typed chat still never counts.
+  `cycle ask` refuses in a session launched before the hook existed.
 - A calmer map: agents and cycle only. Cards show name and status (a second
   line only when blocked or needing you), phase boxes shrink to a frame (the
   current one says what it is doing, e.g. `building · 5/7 done`), and tasks (`o`), details (`i`) and activity (`t`) are
