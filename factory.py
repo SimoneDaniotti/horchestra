@@ -167,10 +167,17 @@ def skill_names(folder):
 
 
 def tree_files(folder):
-    """{relative path: path} of a folder's files, without caches."""
-    return {os.path.relpath(os.path.join(base, n), folder): os.path.join(base, n)
-            for base, _, names in os.walk(folder) for n in names
-            if "__pycache__" not in base and n != ".DS_Store"}
+    """{relative path: path} of a folder's files and links, without caches."""
+    found = {}
+    for base, dirs, names in os.walk(folder):
+        if "__pycache__" in base:
+            continue
+        links = [d for d in dirs if os.path.islink(os.path.join(base, d))]
+        for name in [*names, *links]:
+            if name != ".DS_Store":
+                path = os.path.join(base, name)
+                found[os.path.relpath(path, folder)] = path
+    return found
 
 
 def import_role(path, folder, name, member):
@@ -207,7 +214,7 @@ def import_role(path, folder, name, member):
     found = {"purpose": data.get("purpose") or member.get("call_when") or member.get("task", "")[:200],
              "kind": member.get("kind"), "model": model, "skills": list(dict.fromkeys(shared))}
     found.update({key: member.get(key) for key in MEMBER_FIELDS})
-    data.update({k: v for k, v in found.items() if v})
+    data.update({k: v or None for k, v in found.items()})  # what the member no longer has leaves the card
     write_role_toml(path, name, data)
     return dst
 
@@ -229,38 +236,66 @@ def read_marker(dest):
 
 
 def digest(path):
-    """A fingerprint of a file, or of every file in a folder; None when it is gone."""
-    if os.path.isfile(path):
-        files = [path]
-    elif os.path.isdir(path):
-        files = sorted(tree_files(path).values())
-    else:
+    """A fingerprint of a file, a link, or everything in a folder; None when there is nothing."""
+    if not os.path.lexists(path):
         return None
+    files = {"": path}
+    if os.path.isdir(path) and not os.path.islink(path):
+        files = tree_files(path)
     out = hashlib.sha256()
-    for file in files:
-        with open(file, "rb") as fh:
-            data = fh.read()
-        out.update(f"{os.path.relpath(file, path)}\0{len(data)}\0".encode() + data)
+    for rel, file in sorted(files.items()):
+        if os.path.islink(file):
+            data, what = os.readlink(file).encode(), "link"
+        else:
+            with open(file, "rb") as fh:
+                data, what = fh.read(), "file"
+        out.update(f"{rel}\0{what}\0{len(data)}\0".encode() + data)
     return out.hexdigest()
 
 
+class Undo:
+    """Set by the block once its changes must stay."""
+
+    kept = False
+
+    def keep(self):
+        self.kept = True
+
+
 @contextlib.contextmanager
-def undo_on_error(dest, keep=()):
-    """Put a project role folder back as it was when the block fails (except with a `keep` error)."""
-    with tempfile.TemporaryDirectory() as tmp:
-        saved = os.path.join(tmp, "role")
-        existed = os.path.isdir(dest)
+def undo_on_error(dest):
+    """Put a project role folder back as it was when the block fails, unless it called `keep()`.
+
+    The copy is swapped in with renames, so a file that cannot be deleted
+    never costs the others.
+    """
+    if os.path.islink(dest):
+        raise FactoryError(f"{dest} is a link; Horchestra does not change what it points to")
+    undo, existed = Undo(), os.path.isdir(dest)
+    home = os.path.dirname(os.path.dirname(os.path.abspath(dest)))
+    os.makedirs(home, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=".undo-", dir=home)
+    try:
         if existed:
-            shutil.copytree(dest, saved, symlinks=True)
-        try:
-            yield
-        except keep or ():
-            raise
-        except BaseException:
-            shutil.rmtree(dest, ignore_errors=True)
+            shutil.copytree(dest, os.path.join(tmp, "before"), symlinks=True)
+        yield undo
+    except BaseException:
+        if not undo.kept:
+            if os.path.isdir(dest):
+                os.rename(dest, os.path.join(tmp, "failed"))
             if existed:
-                shutil.copytree(saved, dest, symlinks=True)
-            raise
+                os.rename(os.path.join(tmp, "before"), dest)
+        raise
+    finally:
+        remove_tree(tmp)
+
+
+def remove_tree(folder):
+    """Delete a folder, also one with read-only files in it."""
+    for base, _, _ in os.walk(folder):
+        with contextlib.suppress(OSError):
+            os.chmod(base, 0o700)
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def install_role(path, name, dest):
@@ -299,8 +334,8 @@ def install_role(path, name, dest):
         if mine is not None and mine != brought.get(rel):
             notes.append(f"kept the project's own {os.path.basename(rel)}")
             continue
-        if os.path.isdir(target):
-            shutil.rmtree(target)
+        if os.path.isdir(target) and not os.path.islink(target):
+            remove_tree(target)
         elif mine is not None:
             os.remove(target)
         if rel not in sources:

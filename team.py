@@ -951,16 +951,69 @@ def spawn_member(space, team, member, task=None):
     return pane
 
 
+def mcp_path(key):
+    return os.path.join(STATE_DIR, "settings", f"{key}-mcp.json")
+
+
 def limited(member):
     """The limits and tools team.toml gives this member that only its launch args carry."""
     return [key for key in ("writes", "mcps") if member.get(key)]
 
 
-def stop_member(space, role, log=print):
-    """Quit a member that runs without its limits; "" when it stopped, else a warning to show."""
-    pane = space.pane(role)
+def holds_limits(space, member, pane):
+    """Whether the agent in `pane` was started with this member's write limits and MCPs.
+
+    Read off the running process and the files it was started with: Herdr
+    resumes an agent without its launch args, and team.toml may have changed.
+    """
+    if (member.get("kind") or space.team.get("default_kind", "claude")) != "claude":
+        return False
+    key = space.agent_name(member["role"])
+    settings = roles.settings_path(STATE_DIR, key)
+    mcp_file = mcp_path(key)
+    commands = agent_commands(pane["pane_id"])
+
+    def started_with(path):
+        return any(path in command for command in commands)
+
     try:
-        if pane and pane.get("agent"):
+        if member.get("writes"):
+            with open(settings) as fh:
+                text = fh.read()
+            paths = json.dumps(" ".join(shlex.quote(p) for p in member["writes"]))[1:-1]
+            if not (started_with(settings) and WRITES_GUARD in text and paths in text):
+                return False
+        if member.get("mcps"):
+            with open(mcp_file) as fh:
+                servers = json.load(fh).get("mcpServers")
+            if not started_with(mcp_file) or servers != roles.read_mcps(space.root, member["mcps"]):
+                return False
+    except (OSError, ValueError, roles.RoleError):
+        return False
+    return True
+
+
+def without_limits(space):
+    """Roles of members that run without the limits team.toml gives them."""
+    found = []
+    for member in space.team["member"]:
+        pane = space.pane(member["role"])
+        if limited(member) and pane and pane.get("agent") and not holds_limits(space, member, pane):
+            found.append(member["role"])
+    return found
+
+
+def stop_member(space, role, log=print):
+    """Quit a member that runs without its limits; "" when it stopped, else a warning to show.
+
+    Only its own verified pane: never one that merely carries its label.
+    """
+    try:
+        space.refresh()
+        pane, problem = space.verified_pane(role)
+        if pane is None:
+            raise TeamError(problem)
+        if pane.get("agent"):
             quit_agent(pane["pane_id"])
         return ""
     except (TeamError, hc.HerdrError) as exc:
@@ -1006,7 +1059,7 @@ def member_args(space, member, profile):
     if member.get("mcps"):
         try:
             mcp = roles.mcp_config(space.root, member["mcps"],
-                                   os.path.join(STATE_DIR, "settings", f"{key}-mcp.json"))
+                                   mcp_path(key))
         except roles.RoleError as exc:
             raise TeamError(f"{member['role']}: {exc}") from exc
     try:
@@ -1225,6 +1278,9 @@ def sync(space, near_pane=None, start_orch=False, spawn=True, only=None, log=pri
             tokens[hc.TOKEN_PARENT] = parent
         hc.set_tokens(pane["pane_id"], tokens)
 
+    for role in without_limits(space):
+        log(f"WARNING: {role} runs without the write limits or MCPs in {TEAM_FILE}: "
+            f"`horchestra-team respawn {role} --force` starts it with them")
     if space.dirty:
         save(space.team_file, team)
     name_tabs(space, log=log)
@@ -1254,12 +1310,10 @@ def profile_line(space, member):
 
 
 def needs_reapply(space, member, st):
-    """A member Herdr resumed without its launch args: its profile, or its limits, are gone."""
+    """A profile-launched Claude member that was restarted (not handed off)."""
     kind = member.get("kind") or space.team.get("default_kind", "claude")
     pane = space.pane(member["role"]) or {}
     before = st.get("terminals", {}).get(member["role"])
-    if limited(member):
-        return kind != "claude" or before != pane.get("terminal_id")
     if kind != "claude" or not member.get("profile_applied"):
         return False
     return bool(before) and before != pane.get("terminal_id")
@@ -1610,15 +1664,21 @@ def finish_restore(space, live, st, log=print):
     for member in team["member"]:
         if member["role"] in live and member["role"] not in from_record and needs_reapply(space, member, st):
             try:
-                # One without its limits is restarted even mid-turn.
-                respawn_settled(space, member["role"], log=log, force=bool(limited(member)))
+                respawn_settled(space, member["role"], log=log)
                 reapplied.append(member["role"])
             except (TeamError, hc.HerdrError) as exc:
                 log(f"could not re-apply {member['role']}'s profile: {exc}")
-                if limited(member):
-                    stopped.append(member["role"] + stop_member(space, member["role"], log))
-                else:
-                    failed.append(member["role"])
+                failed.append(member["role"])
+    # Herdr resumed these without their limits: put them back, even mid-turn, or stop them.
+    space.refresh()
+    for role in without_limits(space):
+        try:
+            respawn_settled(space, role, log=log, force=True)
+            reapplied.append(role)
+        except (TeamError, hc.HerdrError) as exc:
+            log(f"could not restore {role}'s limits: {exc}")
+            stopped.append(role + stop_member(space, role, log))
+            failed = [r for r in failed if r != role]
     if reapplied:
         note += f"Role profiles were re-applied to: {', '.join(reapplied)}. "
     note += open_tasks_note(space)
@@ -2525,20 +2585,21 @@ def cmd_sync(args):
     sync(space, near_pane=pane)
 
 
-class HireKept(TeamError):
-    """The member stays on the team although it did not finish starting."""
-
-
 def cmd_hire(args):
     """Add a member; a hire that fails leaves no role files from the factory behind."""
     if not getattr(args, "from_factory", None) or not ROLE_RE.match(args.role):
         return hire(args)
     space, _ = resolve_space(args.file)
-    with factory.undo_on_error(os.path.join(roles.roles_root(space.root), args.role), keep=HireKept):
-        return hire(args)
+    folder = roles.roles_root(space.root)
+    same = [n for n in (os.listdir(folder) if os.path.isdir(folder) else [])
+            if n.lower() == args.role.lower() and n != args.role]
+    if same:
+        raise TeamError(f"{folder} already has a role {same[0]!r}; use that spelling, or another name")
+    with factory.undo_on_error(os.path.join(folder, args.role)) as undo:
+        return hire(args, undo)
 
 
-def hire(args):
+def hire(args, undo=None):
     if not ROLE_RE.match(args.role):
         raise TeamError("role must match [A-Za-z][A-Za-z0-9_-]{0,23}")
     if args.role.lower() == ORCHESTRATOR:
@@ -2646,10 +2707,14 @@ def hire(args):
                 team.pop("integration_branch", None)
             save(space.team_file, team)
             raise
-        raise HireKept(
+        if undo:
+            undo.keep()
+        raise TeamError(
             f"{args.role} stays on the team (pane {kept}) but did not finish starting: {exc}. "
             f"Answer the agent's prompt in pane {kept} if it shows one, then run "
             "`horchestra-team sync`") from exc
+    if undo:
+        undo.keep()  # it runs now: nothing after this takes its role away
     space.team = load(space.team_file)  # sync recorded the new member's session
     record_cycle_sessions(space)
     if member.get("factory"):
@@ -3058,28 +3123,31 @@ def own_version():
 
 def cmd_friction(args):
     """Report, list or close what did not work in Horchestra itself."""
-    action, words = args.what[0], args.what[1:]
-    pane_id = caller_pane()
-    pane = (hc.call_quiet("pane", "get", pane_id) or {}).get("pane") or {} if pane_id else {}
-    role = tokens_of(pane).get(hc.TOKEN_ROLE)
+    words = args.what[1:]
+    action = args.what[0] if args.evidence is None and args.what[0] in ("list", "show", "close") else "report"
     if action == "list":
         found = friction.reports(only_open=not args.all)
         print("\n".join(map(friction.line, found)) if found else "no friction reports")
-    elif action == "show":
+        return
+    if action == "show":
         print(friction.text(friction.load(friction_number(words))))
-    elif action == "close":
-        if role:
-            raise TeamError("a team's agent reports friction; whoever maintains Horchestra closes it")
+        return
+    pane_id = caller_pane()
+    pane = (hc.call_quiet("pane", "get", pane_id) or {}).get("pane") or {} if pane_id else {}
+    role = tokens_of(pane).get(hc.TOKEN_ROLE)
+    if action == "close":
+        here = os.path.realpath(os.getcwd())
+        if role or os.path.commonpath([here, PLUGIN_ROOT]) != PLUGIN_ROOT:
+            raise TeamError(f"a team's agent reports friction; whoever maintains Horchestra closes it, in {PLUGIN_ROOT}")
         if len(words) < 3:
             raise TeamError(f"friction close N {'|'.join(friction.STATUSES)} \"why\"")
-        report = friction.close(friction_number(words), words[1], " ".join(words[2:]), own_version())
-        print(friction.line(report))
-    else:
-        path = args.file or find_team_file(pane.get("foreground_cwd") or os.getcwd())
-        project = os.path.basename(os.path.dirname(os.path.abspath(path))) if path else os.path.basename(os.getcwd())
-        report = friction.add(" ".join(args.what), args.evidence or "", project, role or "human", own_version(),
-                              args.suggest or "")
-        print(f"friction report #{report['id']} recorded; the human has it looked at from the Horchestra folder")
+        print(friction.line(friction.close(friction_number(words), words[1], " ".join(words[2:]), own_version())))
+        return
+    path = args.file or find_team_file(pane.get("foreground_cwd") or os.getcwd())
+    project = os.path.basename(os.path.dirname(os.path.abspath(path))) if path else os.path.basename(os.getcwd())
+    report = friction.add(" ".join(args.what), args.evidence or "", project, role or "human", own_version(),
+                          args.suggest or "")
+    print(f"friction report #{report['id']} recorded; the human has it looked at from the Horchestra folder")
 
 
 def friction_number(words):

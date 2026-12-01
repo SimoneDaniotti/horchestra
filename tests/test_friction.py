@@ -45,6 +45,20 @@ class FrictionTest(unittest.TestCase):
         with self.assertRaises(friction.FrictionError):
             friction.load(9)
 
+    def test_one_bad_file_hides_nothing_and_breaks_nothing(self):
+        self.add("first")
+        self.add("second")
+        for text in ("{trunc", "null", "[]", "{}", '{"closed": "yes"}'):
+            with open(friction.path_for(1), "w") as fh:
+                fh.write(text)
+            found = friction.reports()
+            self.assertEqual([r["id"] for r in found], [1, 2], text)
+            self.assertIn("unreadable", friction.line(found[0]))
+            self.assertIn("second", friction.line(found[1]))
+            out = subprocess.run([sys.executable, friction.__file__, "reminder"], capture_output=True, text=True)
+            self.assertEqual((out.returncode, out.stderr), (0, ""))
+            self.assertIn("2 friction reports", out.stdout)
+
     def test_the_reminder_is_silent_without_reports_and_says_they_are_claims(self):
         self.assertEqual(friction.reminder(), "")
         self.add()
@@ -72,9 +86,19 @@ class FrictionJourneyTest(JourneyCase):
         code, _, err = self.run_team("friction", "close", "1", "fixed", "done")
         self.assertEqual(code, 1)
         self.assertIn("maintains Horchestra", err)
-        self.ok("friction", "close", "1", "fixed", "says Y now", pane=self.human)
+        code, _, err = self.run_team("friction", "close", "1", "fixed", "x", pane=self.human)
+        self.assertEqual(code, 1)  # not in the Horchestra folder
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        self.ok("friction", "close", "1", "fixed", "says Y now", pane=self.human, cwd=team.PLUGIN_ROOT)
         self.assertIn("no friction reports", self.ok("friction", "list"))
         self.assertIn("says Y now", self.ok("friction", "list", "--all"))
+
+    def test_a_report_may_start_with_a_commands_name(self):
+        self.ok("friction", "list", "command", "hung", "--evidence", "$ x")
+        self.ok("friction", "close 1 fixed is refused", "--evidence", "$ x")
+        self.assertIn("list command hung", self.ok("friction", "show", "1"))
+        self.assertIn("2026", self.ok("friction", "show", "2").replace(friction.load(2)["reported"][:4], "2026"))
 
     def test_a_report_without_evidence_is_refused(self):
         code, _, err = self.run_team("friction", "it broke")

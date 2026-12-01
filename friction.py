@@ -18,6 +18,7 @@ import os
 import sys
 import time
 
+TEXT_FIELDS = ("what", "evidence", "project", "role", "version", "reported")
 STATUSES = ("fixed", "not-a-bug", "duplicate", "wont-fix")
 
 
@@ -46,11 +47,15 @@ def path_for(number):
 def load(number):
     try:
         with open(path_for(number)) as fh:
-            return json.load(fh)
+            report = json.load(fh)
     except FileNotFoundError:
         raise FrictionError(f"no friction report {number}") from None
     except (OSError, ValueError) as exc:
         raise FrictionError(f"cannot read {path_for(number)}: {exc}") from exc
+    if not isinstance(report, dict) or any(not isinstance(report.get(key), str) for key in TEXT_FIELDS) \
+            or not isinstance(report.get("closed"), (dict, type(None))):
+        raise FrictionError(f"{path_for(number)} is not a friction report")
+    return {**report, "id": number}
 
 
 def numbers():
@@ -62,7 +67,16 @@ def numbers():
 
 
 def reports(only_open=True):
-    return [r for r in map(load, numbers()) if not only_open or not r.get("closed")]
+    found = []
+    for number in numbers():
+        try:
+            report = load(number)
+        except FrictionError as exc:  # shown as an open report, so it is neither lost nor in the way
+            report = {"id": number, "what": f"unreadable: {exc}", "evidence": "", "project": "?", "role": "?",
+                      "version": "?", "reported": "?", "closed": None}
+        if not only_open or not report["closed"]:
+            found.append(report)
+    return found
 
 
 def _write(report):
@@ -105,7 +119,7 @@ def line(report):
     head = f"#{report['id']} {report['reported'][:10]} · {report['project']} · {report['version']}"
     closed = report.get("closed")
     if closed:
-        head += f" · {closed['status']} in {closed['version']}: {closed['why']}"
+        head += f" · {closed.get('status')} in {closed.get('version')}: {closed.get('why')}"
     return f"{head}\n    {report['what']}"
 
 
@@ -132,8 +146,8 @@ if __name__ == "__main__":
         try:
             if reminder():
                 print(reminder())
-        except FrictionError as exc:
-            print(f"Horchestra: {exc}")
+        except (FrictionError, OSError, ValueError) as exc:
+            print(f"Horchestra: cannot read the friction reports: {exc}")
     else:
         print(__doc__)
         sys.exit(2)

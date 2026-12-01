@@ -121,6 +121,49 @@ class FactoryModuleTest(unittest.TestCase):
         with self.assertRaisesRegex(factory.FactoryError, "ROLE.local.md"):
             factory.install_role(self.path, "econ", dest)
 
+    def test_undo_survives_read_only_files_and_refuses_links(self):
+        dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
+        write(os.path.join(dest, "locked", "keep.md"), "keep")
+        write(os.path.join(dest, "ROLE.local.md"), "facts")
+        os.chmod(os.path.join(dest, "locked"), 0o500)
+        self.addCleanup(lambda: os.chmod(os.path.join(dest, "locked"), 0o700))
+        with self.assertRaises(ValueError), factory.undo_on_error(dest):
+            write(os.path.join(dest, "ROLE.md"), "half done")
+            raise ValueError
+        self.assertEqual(sorted(os.listdir(dest)), ["ROLE.local.md", "locked"])
+        self.assertTrue(os.path.isfile(os.path.join(dest, "locked", "keep.md")))
+        self.assertEqual(os.listdir(os.path.dirname(os.path.dirname(dest))), ["roles"])
+        link = os.path.join(os.path.dirname(dest), "linked")
+        os.symlink(dest, link)
+        with self.assertRaises(factory.FactoryError), factory.undo_on_error(link):
+            pass
+
+    def test_links_the_project_added_count_as_its_edits(self):
+        write(os.path.join(self.path, "skills", "stats", "SKILL.md"), "v1")
+        seed_role(self.path, skills=["stats"])
+        dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
+        factory.install_role(self.path, "econ", dest)
+        skill = os.path.join(dest, ".claude", "skills", "stats")
+        os.symlink(self.tmp, os.path.join(skill, "data"))
+        os.symlink("/nowhere", os.path.join(skill, "broken"))
+        os.symlink("/nowhere", os.path.join(dest, "CLAUDE.md"))
+        write(os.path.join(self.path, "roles", "econ", "CLAUDE.md"), "general")
+        _, _, notes = factory.install_role(self.path, "econ", dest)
+        self.assertTrue(os.path.islink(os.path.join(skill, "data")))
+        self.assertTrue(os.path.islink(os.path.join(dest, "CLAUDE.md")))
+        self.assertEqual(len(notes), 2)
+
+    def test_a_second_import_drops_what_the_role_no_longer_has(self):
+        folder = os.path.join(self.tmp, "proj", "odd")
+        write(os.path.join(folder, "ROLE.md"), "odd")
+        skill = os.path.join(folder, ".claude", "skills", "stats", "SKILL.md")
+        write(skill, "same")
+        factory.import_role(self.path, folder, "odd", {"role": "odd", "only_skills": ["stats"], "verifier": True})
+        write(skill, "different now")
+        factory.import_role(self.path, folder, "odd", {"role": "odd"})
+        card = factory.read_role(self.path, "odd")
+        self.assertFalse({"skills", "only_skills", "verifier"} & set(card))
+
     def test_an_old_marker_is_refused(self):
         seed_role(self.path, skills=[])
         dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
@@ -296,28 +339,64 @@ class FactoryJourneyTest(JourneyCase):
         with self.assertRaises(team.TeamError):
             team.resume_launch(space, "x", "codex", "abc")
 
-    def resumed_by_herdr(self, member, respawn):
-        """finish_restore() after Herdr resumed this member by itself."""
+    def limit(self, **fields):
+        """Give the running econ these limits in team.toml, as a hand edit does."""
         space = team.Space(self.ws, self.team_file, self.team_data())
-        space.entry("econ").update(member)
-        st = {"terminals": {}, "orch_resumed": False}
+        space.entry("econ").update(fields)
+        team.save(self.team_file, space.team)
+        return team.Space(self.ws, self.team_file, self.team_data())
+
+    def finish(self, space, respawn):
         with mock.patch.object(team, "respawn", respawn), mock.patch.object(team, "quit_agent") as quit_agent, \
                 mock.patch.object(team, "deliver"):
-            team.finish_restore(space, {"orchestrator", "econ"}, st, log=lambda _m: None)
+            team.finish_restore(space, {"orchestrator"}, {"terminals": {}, "orch_resumed": False}, log=lambda _m: None)
         return quit_agent
 
     def test_a_restart_puts_limits_back_or_stops_the_member(self):
         pane = self.hire("econ", "t")
+        space = self.limit(writes=["out/"])
         calls = []
         ok = lambda space, role, force=False, log=None: calls.append((role, force))  # noqa: E731
-        self.resumed_by_herdr({"writes": ["out/"], "profile_applied": False}, ok).assert_not_called()
-        self.assertEqual(calls, [("econ", True)])
+        self.finish(space, ok).assert_not_called()
+        self.assertEqual(calls, [("econ", True)])  # although Herdr's status did not list it as live
 
         def fail(*_args, **_kw):
             raise team.TeamError("MCP missing")
 
-        self.resumed_by_herdr({"writes": ["out/"]}, fail).assert_called_once_with(pane)
-        self.resumed_by_herdr({}, fail).assert_not_called()
+        self.finish(space, fail).assert_called_once_with(pane)
+        with mock.patch.object(team.Space, "verified_pane", return_value=(None, "only its label matches")):
+            self.finish(space, fail).assert_not_called()
+        self.finish(self.limit(writes=[]), fail).assert_not_called()
+
+    def test_limits_are_read_off_the_running_process(self):
+        write(os.path.join(self.project, ".orchestra", "mcps", "z.json"), json.dumps({"mcpServers": {"z": {"command": "z"}}}))
+        pane = self.hire("econ", "t", "--writes", "out/", "--mcp", "z")
+        launch = " ".join(["claude", *self.herdr.launches[-1]["args"]])
+        space = team.Space(self.ws, self.team_file, self.team_data())
+        for command, held in ((launch, True), ("claude --resume x", False), (None, False)):
+            with mock.patch.object(team, "agent_commands", return_value=[command] if command else []):
+                self.assertEqual(team.without_limits(space), [] if held else ["econ"], command)
+        with mock.patch.object(team, "agent_commands", return_value=[launch]):
+            self.assertEqual(team.without_limits(self.limit(writes=["other/"])), ["econ"])  # edited since it started
+            space = self.limit(writes=["out/"])
+            self.assertEqual(team.without_limits(space), [])
+            write(os.path.join(self.project, ".orchestra", "mcps", "z.json"), json.dumps({"mcpServers": {}}))
+            self.assertEqual(team.without_limits(space), ["econ"])
+        out = self.ok("sync")
+        self.assertIn("WARNING: econ runs without", out)
+        self.assertTrue(pane)
+
+    def test_a_hire_that_started_keeps_its_role_whatever_fails_after(self):
+        folder = os.path.join(self.project, ".orchestra", "roles", "econ")
+        with mock.patch.object(team, "show_maps", side_effect=team.TeamError("herdr busy")):
+            self.refused("hire", "econ", "--from-factory", "--task", "t")
+        self.assertTrue(os.path.isfile(os.path.join(folder, "ROLE.md")))
+        self.assertEqual(self.member("econ")["role"], "econ")
+
+    def test_a_role_folder_spelled_differently_is_not_taken_over(self):
+        write(os.path.join(self.project, ".orchestra", "roles", "ECON", "ROLE.local.md"), "facts")
+        self.assertIn("ECON", self.refused("hire", "econ", "--from-factory", "--task", "t"))
+        self.assertEqual(os.listdir(os.path.join(self.project, ".orchestra", "roles")), ["ECON"])
 
     def test_an_upgrade_takes_the_new_card_and_keeps_the_projects_choices(self):
         self.hire("econ", "t", "--from-factory", "--reporting", "only when done")
