@@ -96,7 +96,7 @@ class ExploreJourneyTest(JourneyCase):
 
         # A cycle is open; econ owns its subtask, so econ cannot explore.
         self.ok("cycle", "start", "c9", pane=self.human)
-        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "c")
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "rows", "--check", "c")
         self.assertIn("owns open subtask 1", self.refused("assign", "econ", "--explore", "1", "look"))
         scout = self.hire("scout", "sample 100 labels", "--explore", "1")
         brief = self.herdr.prompts_to(scout)[-1]

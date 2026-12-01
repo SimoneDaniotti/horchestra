@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from tests import helpers  # noqa: F401
-from tests.test_cycles import fill
+from tests.test_cycles import REVIEWED, fill
 from tests.test_journeys import JourneyCase
 import cycles
 import retros
@@ -156,8 +156,9 @@ class FactoryJourneyTest(JourneyCase):
         self.hire("econ", "warm-up", "--from-factory")
         self.ok("done", "1", "ok", pane=self.pane_of("econ")["pane_id"])
         self.ok("cycle", "start", "q", pane=self.human)
-        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "rows", "--check", "tests")
         self.ok("cycle", "agree", "1", pane=self.pane_of("econ")["pane_id"])
+        self.ok("cycle", "review", *REVIEWED)
         state = cycles.active(self.project)
         fill(self.project, state, goal="g", decisions="d", team="econ")
         self.ok("cycle", "approve", pane=self.human)

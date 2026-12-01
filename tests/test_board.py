@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from tests import helpers  # noqa: F401
-from tests.test_cycles import fill
+from tests.test_cycles import REVIEWED, fill
 from tests.test_journeys import JourneyCase
 import agentmap
 import board
@@ -51,8 +51,9 @@ class BoardTest(unittest.TestCase):
     def test_cycle_strip_grid_and_gate(self):
         cycles.start(self.root, "q-values")  # light: starts in plan
         with cycles.editing(self.root, 1) as st:
-            cycles.add_subtask(st, "econ", "qvals.py", "tests pass", check_cmd="pytest")
-            cycles.add_subtask(st, "audit", "replicate", "match", needs=[1])
+            cycles.add_subtask(st, "econ", "qvals.py", "tests pass", check_cmd="pytest", files=["qvals.py"])
+            cycles.add_subtask(st, "audit", "replicate", "match", needs=[1], files=["audit/*"])
+            cycles.review(st, dict.fromkeys(("goal", "complete", "safe", "buildable"), "yes"), "fresh eyes")
             cycles.answer(st, 1, "econ", True)
         b = self.board()
         self.assertEqual(board.strip(b, 80), "◉ plan ─ ○ impl ─ ○ verify")
@@ -271,8 +272,9 @@ class ApproveRoutesTest(JourneyCase):
         self.econ = self.hire("econ", "warm-up")
         self.ok("done", "1", "ok", pane=self.econ)
         self.ok("cycle", "start", "q")
-        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "rows", "--check", "tests")
         self.ok("cycle", "agree", "1", pane=self.econ)
+        self.ok("cycle", "review", *REVIEWED)
         fill(self.project, cycles.active(self.project), goal="g", decisions="d", team="econ")
 
     def test_the_approve_key_works_from_any_pane_but_only_through_herdr(self):

@@ -727,6 +727,9 @@ class FakeHerdr:
     def _agent_prompt(self, a):
         pane = self._resolve_agent(a.pos[0])
         self.prompts.append({"pane_id": pane["pane_id"], "text": a.pos[1], "wait": "--wait" in a.flags})
+        if a.pos[1] == "/clear" and pane["agent"] == "claude":
+            pane["session"] = self._new_session()
+            self._save_transcript(pane)
         return {"agent": self._agent_info(pane)}
 
     def _agent_wait(self, a):

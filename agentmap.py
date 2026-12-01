@@ -1350,13 +1350,13 @@ def assigned_skills(root, role):
         import roles
         import team
         data = team.load(os.path.join(root, board.TEAM_FILE))
-        audience = "orchestrator" if role == team.ORCHESTRATOR else "member"
+        member = next((m for m in data.get("member", []) if m.get("role") == role), None)
+        audience = "orchestrator" if role == team.ORCHESTRATOR else team.audience_of(member or {})
         if team.kit_dirs(data, audience):
             base = kit.skills_dir(team.STATE_DIR, audience)
             for name in kit.names(team.STATE_DIR, audience):
                 typed = skillset.typed_only(os.path.join(base, name))
                 out["typed" if typed else "kit"].append(name)
-        member = next((m for m in data.get("member", []) if m.get("role") == role), None)
         if member:
             profile = roles.load(root, data, member, extra_skills=out["kit"])
             out.update(own=profile.own_skills, uses=profile.allowed, denied=profile.all_denied)

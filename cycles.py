@@ -13,6 +13,7 @@ checks who may call them, and tells the agents.
 
 import contextlib
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -38,6 +39,12 @@ SKILLS = {"align": ("grill-with-docs", "orchestrator, with the human"),
 # Free-text sections: (key, heading, phase that fills it).
 SECTIONS = (("goal", "Goal", "align"), ("decisions", "Decisions", "align"),
             ("team", "Team", "plan"))
+# What a fresh reviewer answers about the plan before the human sees it.
+REVIEW = (("goal", "Serves the goal?"), ("complete", "Complete?"), ("safe", "Safe?"),
+          ("buildable", "Buildable first time?"))
+# Cycles started under these rules need files per subtask and a plan review;
+# older ones (no "rules") keep the rules they were planned with.
+RULES = 2
 SUBTASK_STATES = ("proposed", "countered", "agreed", "assigned", "done", "verified", "reopened")
 MARK = "<!-- horchestra:section {} -->"
 END = "<!-- /horchestra:section -->"
@@ -180,7 +187,8 @@ def start(root, title, now=None, size="light", seed=None):
             state = {"id": (found[-1] + 1) if found else 1, "title": title, "slug": slug(title),
                      "size": size, "phase": "align" if size == "full" else "plan",
                      "started": stamp(now), "approvals": [], "subtasks": [],
-                     "amendments": [], "adhoc": [], "verification": [], "frozen_at": None}
+                     "amendments": [], "adhoc": [], "verification": [], "frozen_at": None,
+                     "rules": RULES, "reviews": [], "handovers": []}
             if seed:
                 state["seed"] = seed
             log(state, f"started ({size})" + (f" from exploration {seed['explore']:03d}" if seed else ""), now)
@@ -257,11 +265,23 @@ def render(state, kept):
         notes = [f"- {s['n']} countered by {s['owner']}: {s['counter']}"
                  for s in state["subtasks"] if s["status"] == "countered" and s.get("counter")]
         notes += [f"- {s['n']} check command: `{s['check_cmd']}`" for s in state["subtasks"] if s.get("check_cmd")]
+        notes += [f"- {s['n']} files: " + ", ".join(f"`{p}`" for p in s["files"])
+                  for s in state["subtasks"] if s.get("files")]
         notes += [f"- {s['n']} evidence: {s['evidence']}" for s in state["subtasks"] if s.get("evidence")]
         out += ([""] + notes) if notes else []
     else:
         out.append("None yet (`horchestra-team cycle subtask add`).")
     out.append("")
+    if state.get("rules"):
+        out += ["## Plan review", ""]
+        for r in state.get("reviews") or []:
+            out.append(f"- {r['at']} by {r['by']}, subtasks {', '.join(map(str, r['subtasks']))}")
+            out += [f"  - {label} {r['answers'][key]}" for key, label in REVIEW]
+        out += [] if state.get("reviews") else ["Not reviewed yet (`horchestra-team cycle review`)."]
+        out.append("")
+    if state.get("handovers"):
+        out += ["## Handovers", ""]
+        out += [f"- {h['at']}: {h['next']}" for h in state["handovers"]] + [""]
     out += ["## Amendments", ""]
     out += [f"- A{a['n']} ({'approved ' + a['approved'] if a.get('approved') else 'awaiting approval'}): "
             f"{a['text']}" for a in state["amendments"]] or ["None."]
@@ -408,6 +428,16 @@ def missing(root, state, members, extra=()):
                 out.append(f"subtask {s['n']}: owner {s['owner']} is not on the team")
             if s["status"] != "agreed":
                 out.append(f"subtask {s['n']} is {s['status']}, not agreed by {s['owner']}")
+        if state.get("rules"):
+            out += [f"subtask {s['n']} names no files (`cycle subtask edit {s['n']} --files ...`)"
+                    for s in subs if not s.get("files")]
+            out += [f"subtasks {a} and {b} both write {p}; split it, or let one need the other"
+                    for a, b, p in file_conflicts(subs)]
+            seen = {n for r in state.get("reviews") or [] for n in r["subtasks"]}
+            unseen = [str(s["n"]) for s in subs if s["n"] not in seen]
+            if unseen:
+                out.append("no fresh review of the plan covers subtask " + ", ".join(unseen)
+                           + " (`cycle review`)")
     elif phase == "implement":
         out += [f"subtask {s['n']} is {s['status']}" for s in subs if s["status"] not in ("done", "verified")]
     elif phase == "verify":
@@ -473,7 +503,89 @@ def _editable(state, amendment):
                          "\"<what, why>\"`, have the human approve it, then pass --amendment N")
 
 
-def add_subtask(state, owner, deliverable, check, needs=(), amendment=None, check_cmd=None):
+def parse_files(text):
+    """Paths or globs from "a, b/*.py"; project-relative ones are normalised."""
+    out = []
+    for part in (text or "").split(","):
+        part = part.strip()
+        if part:
+            out.append(os.path.normpath(part))
+    return list(dict.fromkeys(out))
+
+
+def _same_files(a, b):
+    """Whether two paths or globs can name the same file (errs on the side of yes)."""
+    wild = re.compile(r"[*?\[]")
+    if not wild.search(a) and not wild.search(b):
+        return a == b or a == "." or b == "." or a.startswith(b + os.sep) or b.startswith(a + os.sep)
+    head_a, head_b = wild.split(a, maxsplit=1)[0], wild.split(b, maxsplit=1)[0]
+    if not wild.search(a) or not wild.search(b):
+        plain, glob, head = (a, b, head_b) if not wild.search(a) else (b, a, head_a)
+        # A folder above the glob, or a file the glob matches (** is * to fnmatch).
+        return plain == "." or head.startswith(plain + os.sep) or fnmatch.fnmatch(plain, glob)
+    tail_a, tail_b = re.split(r"[*?\]]", a)[-1], re.split(r"[*?\]]", b)[-1]
+    return (head_a.startswith(head_b) or head_b.startswith(head_a)) and (
+        tail_a.endswith(tail_b) or tail_b.endswith(tail_a))
+
+
+def file_conflicts(subs):
+    """[(n, m, path)] for subtasks that could run at once and write the same file.
+
+    Different owners only (a member works on one subtask at a time), and not
+    when one needs the other, directly or through others.
+    """
+    needs = {s["n"]: set(s.get("needs") or []) for s in subs}
+
+    def after(n):
+        todo, seen = list(needs.get(n, ())), set()
+        while todo:
+            m = todo.pop()
+            if m not in seen:
+                seen.add(m)
+                todo += needs.get(m, ())
+        return seen
+
+    out = []
+    for i, a in enumerate(subs):
+        for b in subs[i + 1:]:
+            if a["owner"].lower() == b["owner"].lower() or b["n"] in after(a["n"]) or a["n"] in after(b["n"]):
+                continue
+            shared = next((p for p in a.get("files") or [] for q in b.get("files") or [] if _same_files(p, q)), None)
+            if shared:
+                out.append((a["n"], b["n"], shared))
+    return out
+
+
+def review(state, answers, by, now=None):
+    """Record a fresh reviewer's four answers about the plan as it stands."""
+    if state["phase"] != "plan":
+        raise CycleError("the plan is reviewed in the plan phase, before the human approves it")
+    if not state["subtasks"]:
+        raise CycleError("no subtasks to review yet")
+    clean = {key: " ".join(str(answers.get(key) or "").split()) for key, _ in REVIEW}
+    empty = [key for key, text in clean.items() if not text]
+    if empty:
+        raise CycleError("the review must answer: " + ", ".join(empty))
+    state.setdefault("reviews", []).append({"at": stamp(now), "by": " ".join(by.split()), "answers": clean,
+                                            "subtasks": [s["n"] for s in state["subtasks"]]})
+    log(state, f"plan reviewed by {by}", now)
+
+
+def hand_over(state, text, now=None):
+    """Note what a fresh orchestrator session does next."""
+    text = " ".join(str(text).split())
+    if not text:
+        raise CycleError("say what is done and what comes next")
+    if state["phase"] not in ("implement", "verify"):
+        raise CycleError(f"a handover happens in implement or verify; in {state['phase']} the conversation "
+                         "with the human is the work")
+    if pending_amendment(state):
+        raise CycleError(f"amendment A{pending_amendment(state)['n']} awaits the human; settle it first")
+    state.setdefault("handovers", []).append({"at": stamp(now), "next": text})
+    log(state, "handover", now)
+
+
+def add_subtask(state, owner, deliverable, check, needs=(), amendment=None, check_cmd=None, files=()):
     _editable(state, amendment)
     if not deliverable.strip() or not check.strip():
         raise CycleError("a subtask needs a deliverable and an acceptance check")
@@ -487,11 +599,13 @@ def add_subtask(state, owner, deliverable, check, needs=(), amendment=None, chec
                               "status": "proposed", "tasks": []})
     if check_cmd and check_cmd.strip():
         state["subtasks"][-1]["check_cmd"] = check_cmd.strip()
+    if files:
+        state["subtasks"][-1]["files"] = list(files)
     return n
 
 
 def edit_subtask(state, n, owner=None, deliverable=None, check=None, needs=None, amendment=None,
-                 check_cmd=None):
+                 check_cmd=None, files=None):
     _editable(state, amendment)
     s = subtask(state, n)
     if s["status"] in ("done", "verified"):
@@ -501,6 +615,8 @@ def edit_subtask(state, n, owner=None, deliverable=None, check=None, needs=None,
             s["check_cmd"] = check_cmd.strip()
         else:
             s.pop("check_cmd", None)
+    if files is not None:
+        s["files"] = list(files)
     for key, value in (("owner", owner), ("deliverable", deliverable), ("check", check)):
         if value is not None:
             s[key] = " ".join(value.split())

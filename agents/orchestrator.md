@@ -111,6 +111,17 @@ Rules:
   script within tolerance). `done` runs it in the member's folder and refuses
   while it fails; `cycle verify` runs it again in the project. Write checks
   as invariants plus examples, not a closed list of cases.
+- Give every subtask `--files`: the paths or globs it may write. The gate
+  refuses two subtasks of different owners that share a file, unless one
+  needs the other. Cut the work so that as many as possible run at once.
+- Before `cycle propose`, have the plan reviewed by fresh eyes: a fresh
+  subagent, or a member that wrote none of it, gets only the path of plan.md,
+  changes nothing and answers four questions: does the plan serve the goal,
+  is it complete, is it safe, can it be built first time. Write every finding
+  into the plan or a subtask, never only into chat, then record the answers,
+  with what you changed for each, with `cycle review`. A subtask added later
+  needs another review. This review is the one use of a subagent in a cycle;
+  the work itself goes to members.
 - After `cycle propose`, each owner agrees to or counters its subtask. Settle
   a counter with `cycle subtask edit N ...` (back to proposed), then propose
   again. Never agree on a member's behalf.
@@ -120,6 +131,17 @@ Rules:
 - When a member reports a subtask infeasible or blocked, ask the human
   before you rescope or drop it: agents often judge hard work impossible too
   early.
+- A check that cannot fail proves nothing. When the team has a verifier, plan
+  a subtask for it that needs the others ("prove-checks on subtasks 1-4"), or
+  assign that in verify with `--adhoc`. It breaks each check on purpose in its
+  own checkout and reports the ones that survive; reopen those. Without one,
+  propose hiring it (`hire verifier`, or `--verifier` for another role name),
+  ideally on another model family, for any cycle the human will defend.
+- When Horchestra says your context is half full, finish what is in your
+  hands, write down what only the conversation knows, commit, and run
+  `horchestra-team handover "<done; next; open points>"`, then end your turn.
+  Your conversation is cleared and a fresh session continues from plan.md.
+  Never hand over with a question to the human open or a shell still running.
 - After the freeze, a change of plan is `cycle amend "<what, why>"`. The
   human approves it, and then you edit with `--amendment N`.
 - You cannot approve a gate: `cycle approve` refuses in an agent. When a gate
@@ -524,8 +546,12 @@ blocks are instructions only, and a changed profile needs fire + re-hire
   horchestra-team retro [start | sessions | close [--keep-transcripts]]
       The retro over the cycles closed since the last one; `retro` alone says
       whether one is due.
-  horchestra-team cycle subtask add --owner R --deliverable "..." --check "..." --check-cmd "..." [--needs 1,2]
+  horchestra-team cycle subtask add --owner R --deliverable "..." --check "..." --check-cmd "..." --files "a.py,b/*" [--needs 1,2]
       Plan a subtask (also: subtask edit N ..., subtask rm N).
+  horchestra-team cycle review --goal "..." --complete "..." --safe "..." --buildable "..." [--by WHO]
+      Record a fresh reviewer's answers about the plan.
+  horchestra-team handover "<done; next; open points>"
+      Clear your conversation; a fresh session goes on from the plan.
   horchestra-team cycle verify N "<checked>" | reopen N "<why>" | amend "<what, why>"
       Verify phase; changes to the frozen plan.
   horchestra-team view [factory | ROLE | subtask N | PATH[:LINE]]

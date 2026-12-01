@@ -11,6 +11,8 @@ import cycles
 import retros
 import tasks
 
+REVIEWED = ["--goal", "yes", "--complete", "yes", "--safe", "yes", "--buildable", "yes"]
+
 
 def fill(root, state, evidence_free=False, **bodies):
     """Write free text into plan.md (or retro.md) sections, as an agent would."""
@@ -142,7 +144,7 @@ class CycleJourneyTest(JourneyCase):
         self.assertTrue(self.orch_prompts("/to-tickets cycle 001"))
 
         # Plan: subtasks, owner agreement, assign refused before the freeze.
-        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "12 verdict rows",
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "12 verdict rows",
                 "--check", "pytest tests/test_c9.py passes")
         self.assertIn("is open (plan)", self.refused("assign", "econ", "start early"))
         self.ok("cycle", "propose")
@@ -154,6 +156,7 @@ class CycleJourneyTest(JourneyCase):
         self.assertTrue(self.orch_prompts("econ countered subtask 1"))
         self.ok("cycle", "subtask", "edit", "1", "--check", "pytest tests/test_c9.py passes; matches codebook")
         self.ok("cycle", "agree", "1", pane=self.econ)
+        self.ok("cycle", "review", *REVIEWED)
         self.assertTrue(self.orch_prompts("All subtasks are agreed"))
         self.assertIn("Team section of plan.md is empty", self.refused("cycle", "approve", pane=self.human))
         fill(self.project, self.cyc(), team="econ: verdict rows")
@@ -212,9 +215,10 @@ class CycleJourneyTest(JourneyCase):
         self.assertEqual((self.cyc()["size"], self.cyc()["phase"]), ("light", "plan"))
         self.assertTrue(self.orch_prompts("/grill-with-docs cycle 001 (light)"))
         check = "python3 -c \"import pathlib,sys; sys.exit(0 if pathlib.Path('ok.txt').exists() else 3)\""
-        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "ok.txt",
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "ok.txt",
                 "--check", "ok.txt exists", "--check-cmd", check)
         self.ok("cycle", "agree", "1", pane=self.econ)
+        self.ok("cycle", "review", *REVIEWED)
         fill(self.project, self.cyc(), team="econ")
         self.assertIn("Goal section of plan.md is empty", self.refused("cycle", "approve", pane=self.human))
         fill(self.project, self.cyc(), goal="g", decisions="d")
@@ -260,8 +264,9 @@ class CycleJourneyTest(JourneyCase):
 
     def test_a_reopened_subtask_is_reassigned_with_its_fixes(self):
         self.ok("cycle", "start", "q", pane=self.human)
-        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "rows", "--check", "tests")
         self.ok("cycle", "agree", "1", pane=self.econ)
+        self.ok("cycle", "review", *REVIEWED)
         fill(self.project, self.cyc(), goal="g", decisions="d", team="econ")
         self.ok("cycle", "approve", pane=self.human)
         self.ok("assign", "econ", "--subtask", "1")
@@ -283,8 +288,9 @@ class CycleJourneyTest(JourneyCase):
         self.assertEqual(roles, ["orchestrator", "econ"])
         audit = self.hire("audit", "read the plan")
         self.assertIn("audit", [r["role"] for r in self.cyc()["sessions"]])
-        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "rows", "--check", "tests")
         self.ok("cycle", "agree", "1", pane=self.econ)
+        self.ok("cycle", "review", *REVIEWED)
         fill(self.project, self.cyc(), goal="g", decisions="d", team="econ, audit")
         self.ok("cycle", "approve", pane=self.human)
         held = team.held_dir(team.resolve_space()[0], self.cyc())
@@ -381,8 +387,9 @@ class CycleJourneyTest(JourneyCase):
         self.ok("cycle", "start", "c9", "--size", "full", pane=self.human)
         fill(self.project, self.cyc(), goal="g", decisions="d")
         self.ok("cycle", "approve", pane=self.human)
-        self.ok("cycle", "subtask", "add", "--owner", "econ", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "rows", "--check", "tests")
         self.ok("cycle", "agree", "1", pane=self.econ)
+        self.ok("cycle", "review", *REVIEWED)
         fill(self.project, self.cyc(), team="econ")
         self.assertIn("plan.md and the cycle's JSON are not committed yet",
                       self.refused("cycle", "approve", pane=self.human))

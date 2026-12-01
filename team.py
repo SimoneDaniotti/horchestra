@@ -859,7 +859,8 @@ def task_prompt(task):
 def load_profile(space, member):
     try:
         return roles.load(space.root, space.team, member,
-                          extra_skills=kit.names(STATE_DIR, "member") if kit_dirs(space.team, "member") else ())
+                          extra_skills=kit.names(STATE_DIR, audience_of(member)) if kit_dirs(space.team, audience_of(member))
+                          else ())
     except roles.RoleError as exc:
         raise TeamError(str(exc)) from exc
 
@@ -947,6 +948,15 @@ def memory_plugins(on):
 
 def kit_enabled(team):
     return team.get("kit", True) is not False
+
+
+def is_verifier(member):
+    """A member that checks others' work: `verifier = true`, or named so."""
+    return bool(member.get("verifier")) or "verifier" in (member.get("profile") or member.get("role") or "").lower()
+
+
+def audience_of(member):
+    return "verifier" if is_verifier(member) else "member"
 
 
 def kit_dirs(team, audience):
@@ -1198,7 +1208,7 @@ def member_args(space, member, profile):
         try:
             return roles.agy_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile,
                                   team_context(space, member["role"]),
-                                  kit.skill_paths(STATE_DIR, "member", kit_enabled(space.team)),
+                                  kit.skill_paths(STATE_DIR, audience_of(member), kit_enabled(space.team)),
                                   agent_root=agent_root, allow=agy_allow(space.team, member)) + args
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
@@ -1221,7 +1231,7 @@ def member_args(space, member, profile):
             raise TeamError(f"{member['role']}: {exc}") from exc
     try:
         launch = roles.claude_args(space.root, STATE_DIR, key, profile, context,
-                                   plugins=memory_plugins(False), extra_dirs=kit_dirs(space.team, "member"),
+                                   plugins=memory_plugins(False), extra_dirs=kit_dirs(space.team, audience_of(member)),
                                    guard=GUARD_COMMAND if git_guard_on(space.team) else None,
                                    agent_root=agent_root, writes=writes, mcp_config=mcp)
     except roles.RoleError as exc:
@@ -2340,6 +2350,132 @@ def cmd_slash(args):
     print(f"typed {command} into {target_role}; it starts {when}" + ("" if sent else held_note(target_role)))
 
 
+# ---- handover -------------------------------------------------------------
+
+
+CONTEXT_WINDOW = 1_000_000  # tokens; `context_window` under [orchestrator] in team.toml overrides it
+HANDOVER_WAIT = 180.0  # seconds for the orchestrator to end its turn
+
+
+def context_tokens(path):
+    """Tokens in the conversation at its last reply, from the transcript's tail (0 when unknown)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(path) - (2 << 20)))
+            lines = fh.read().split(b"\n")
+    except OSError:
+        return 0
+    for line in reversed(lines):
+        if b'"usage"' not in line or b'"assistant"' not in line:
+            continue
+        try:
+            doc = json.loads(line)
+            usage = doc["message"]["usage"]
+            if doc.get("type") != "assistant" or doc.get("isSidechain"):
+                continue
+            return sum(int(usage.get(k) or 0) for k in
+                       ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return 0
+
+
+def context_notice(pane):
+    """Tell the orchestrator once per session that its context is half full, when it can hand over."""
+    path = find_team_file(pane.get("foreground_cwd") or pane.get("cwd") or "")
+    if not path or os.path.realpath(path) not in {os.path.realpath(t) for t in registered()}:
+        return
+    space = Space(pane["workspace_id"], os.path.abspath(path), load(path))
+    orch, session = space.pane(ORCHESTRATOR) or {}, session_of(pane)
+    if orch.get("pane_id") != pane.get("pane_id") or not session or pane.get("agent") != "claude":
+        return
+    state = active_cycle(space) if cycles_on(space.team) else None
+    if not state or state["phase"] not in ("implement", "verify") or cycles.pending_amendment(state):
+        return
+    window = space.team["orchestrator"].get("context_window") or CONTEXT_WINDOW
+    used = context_tokens(activity.locate("claude", session) or "")
+    marker = os.path.join(STATE_DIR, "handover", session)
+    if used * 2 < window or os.path.exists(marker):
+        return
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w"):
+        pass
+    prompt(pane["pane_id"], f"[horchestra] your context is half full ({used * 100 // window}%). Finish what is in "
+                            "your hands (a review, a merge, a question to the human; no shell of yours still "
+                            "running). Then write down what only this conversation knows, commit it, and run "
+                            "`horchestra-team handover \"<done; next; open points>\"`: a fresh session continues "
+                            "from plan.md. Tell the human in one line.")
+
+
+def cmd_handover(args):
+    """The orchestrator's conversation is cleared and a fresh one continues from the plan."""
+    space, me = resolve_space(args.file)
+    refuse_members(space, me, "a handover")
+    orch = space.pane(ORCHESTRATOR) or {}
+    if orch.get("agent") != "claude":
+        raise TeamError("a handover needs a running Claude orchestrator")
+    if space.label_only(ORCHESTRATOR, orch):
+        raise TeamError(f"pane {orch['pane_id']} is labelled as the orchestrator but does not run its session")
+    if args.run:
+        return run_handover(space, orch["pane_id"], args.run)
+    session = session_of(orch)
+    if not session:
+        raise TeamError("the orchestrator has no recorded session")
+    current = team_sessions(space)
+
+    def note(st):
+        cycles.hand_over(st, " ".join(args.text or []))
+        cycles.note_sessions(st, current)
+    state, _ = cycle_edit(space, note)
+    hold_transcripts(space, state)
+    import subprocess
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, "handover.log"), "a") as out:
+        subprocess.Popen([sys.executable, os.path.realpath(__file__), "--file", space.team_file, "handover",
+                          "--run", session], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+    print(f"handover noted in {cycle_rel_plan(space, state)}. End your turn now: your conversation is cleared "
+          "when it ends, and a fresh one continues from the plan")
+
+
+def run_handover(space, pane_id, session):
+    """Once the orchestrator is idle with an empty input box, clear it and brief the fresh session."""
+    def give_up(why):
+        prompt(pane_id, f"[horchestra] the handover did not happen: {why}. Your conversation goes on.")
+        raise TeamError(f"handover: {why}")
+
+    def look():
+        return (hc.call_quiet("pane", "get", pane_id) or {}).get("pane") or {}
+
+    deadline, quiet = time.monotonic() + HANDOVER_WAIT, 0
+    while quiet < 2:
+        time.sleep(2)
+        pane = look()
+        if session_of(pane) not in (None, session):
+            give_up("another conversation is already running")
+        ready = (pane.get("agent_status") in IDLE_STATES and not tokens_of(pane).get(hc.TOKEN_NEEDS)
+                 and not outbox.pending(pane_id) and not outbox.has_draft(pane_id))
+        quiet = quiet + 1 if ready else 0
+        if time.monotonic() > deadline:
+            give_up("you were still busy, or someone was typing in your input box")
+    outbox.herdr_prompt(pane_id, "/clear")
+    deadline = time.monotonic() + 30
+    while session_of(look()) in (None, session):
+        if time.monotonic() > deadline:
+            give_up("/clear did not start a new conversation")
+        time.sleep(0.5)
+    team = load(space.team_file)  # as it is now: it may have changed while we waited
+    team["orchestrator"]["session"] = session_of(look())
+    save(space.team_file, team)
+    state = active_cycle(space)
+    if state is None:
+        return
+    prompt(pane_id, f"[horchestra] you are a fresh session of this team's orchestrator, taking over cycle "
+                    f"{state['id']:03d} \"{state['title']}\" in {state['phase']}. Read {cycle_rel_plan(space, state)} "
+                    "whole: its last Handovers line says what is done and next. Then run `horchestra-team status`, "
+                    "`horchestra-team tasks` and `horchestra-team flow`, skip the start-of-session greeting, and "
+                    "continue from there. What is not written down is not known: check it, or ask the human.")
+
+
 def cmd_integration(args):
     """Show or set the integration branch, and what each worktree member has not merged."""
     space, _ = resolve_space(args.file)
@@ -2594,13 +2730,15 @@ def cmd_hire(args):
             member["kind"] = card["kind"]
         if not args.arg and card.get("model"):
             member["args"] = ["--model", card["model"]]
-        for key in ("uses_skills", "only_skills", "deny_skills", "agy_allow", "writes", "mcps",
+        for key in ("verifier", "uses_skills", "only_skills", "deny_skills", "agy_allow", "writes", "mcps",
                     "call_when", "handoff", "reporting"):
             if card.get(key):
                 member[key] = card[key]
         if card.get("_missing_skills"):
             print(f"note: the factory has no skills/{', skills/'.join(card['_missing_skills'])}; "
                   f"{args.role} starts without them")
+    if getattr(args, "verifier", False):
+        member["verifier"] = True
     if args.reports_to:
         member["reports_to"] = args.reports_to
     use_worktree = getattr(args, "worktree", False)
@@ -2730,6 +2868,11 @@ def cmd_fire(args):
 # ---- cycles -------------------------------------------------------------
 
 # What the orchestrator does in each phase ({plan} is the plan.md path).
+REVIEW_HOW = ("give a fresh subagent, or a member that wrote none of it, only the path of plan.md; it changes nothing "
+              "and answers four questions: does the plan serve the goal, is it complete, is it safe, can it be "
+              "built first time. Write every finding into the plan or a subtask, then record the answers with "
+              "`horchestra-team cycle review --goal \"...\" --complete \"...\" --safe \"...\" --buildable \"...\" "
+              "--by \"...\"`")
 PHASE_GUIDE = {
     "align": ("Grill the human with /grill-with-docs (typed in for you) and write the Goal and "
               "Decisions sections of {plan}. If the team has a tutor, read the human's learning records "
@@ -2738,11 +2881,14 @@ PHASE_GUIDE = {
     "plan": ("Run /to-tickets (typed in for you), but record each subtask with `horchestra-team "
              "cycle subtask add --owner ROLE --deliverable \"...\" --check \"...\" --check-cmd \"...\" "
              "[--needs N,M]`: they render into {plan}; do not open GitHub issues for them. "
+             "Give each --files \"a.py,tests/x/*\": what it may write. Two subtasks of different owners may "
+             "share a file only when one needs the other. "
              "--check-cmd is a shell command that passes only when the acceptance check holds "
              "(tests, a replication script within tolerance); `done` and `cycle verify` run it. "
              "Staff from the factory when it has a fitting role (read its CATALOG.md; `hire ROLE "
              "--from-factory [FACTORY_ROLE]` brings its agreement, so skip the onboarding interview "
              "unless it does not fit). Fill the Team section with role, factory version and why. "
+             "Before proposing, have the plan reviewed by fresh eyes (" + REVIEW_HOW + "). "
              "Then `horchestra-team cycle propose` sends each owner its subtasks to agree or "
              "counter. When all agree, commit {plan} and ask the human to approve the plan; "
              "approving freezes it."),
@@ -2754,7 +2900,10 @@ PHASE_GUIDE = {
                   "If a member reports a subtask infeasible or blocked, ask the human before you "
                   "rescope or drop it."),
     "verify": ("Review each done subtask with the code-review skill: Standards, and Spec against "
-               "the frozen plan and its acceptance check. Then `horchestra-team cycle verify N "
+               "the frozen plan and its acceptance check; its diff touches only the subtask's files. With a "
+               "verifier on the team, first have it run prove-checks on the subtasks it does not own "
+               "(`assign VERIFIER --adhoc \"use prove-checks on subtasks 1-4\"`): a check that survives its "
+               "break is a reason to reopen. Then `horchestra-team cycle verify N "
                "\"<what you checked>\"` (it re-runs the check command), or `cycle reopen N \"<why>\"` "
                "and assign it again. Offer the human `horchestra-team view subtask N` to see what a "
                "subtask changed. {after_verify}"),
@@ -2777,8 +2926,8 @@ LIGHT_PLAN_GUIDE = ("This is a light cycle: align and plan are one conversation.
                     "(typed in for you) briefly, write Goal and Decisions in {plan}, staff from the factory "
                     "when a role fits (`hire ROLE --from-factory`, no interview needed), then record the "
                     "subtasks yourself in to-tickets form with `horchestra-team cycle subtask add --owner "
-                    "ROLE --deliverable \"...\" --check \"...\" --check-cmd \"...\"` (not GitHub issues), "
-                    "fill Team, and `cycle propose`. When all agree, commit plan.md and the cycle's JSON "
+                    "ROLE --deliverable \"...\" --check \"...\" --check-cmd \"...\" --files \"...\"` (not GitHub "
+                    "issues), fill Team, have the plan reviewed (" + REVIEW_HOW + "), and `cycle propose`. When all agree, commit plan.md and the cycle's JSON "
                     "and ask the human to approve the plan: their only approval in a light cycle.")
 APPROVE_HOW = ("ask with the question `horchestra-team cycle ask` gives (the human can tap it in the Claude "
                "app), or the human presses y twice in the agent map's cycle section, uses Herdr's \"Approve this "
@@ -3718,21 +3867,33 @@ def _cycle(args):
         if args.owner and args.owner not in member_roles(space):
             raise TeamError(f"{args.owner} is not a member (hire it first, or pick another owner)")
         needs = parse_needs(args.needs)
+        files = cycles.parse_files(args.files) if args.files is not None else None
         if args.op == "add":
             if not (args.owner and args.deliverable and args.check):
                 raise TeamError("`cycle subtask add` needs --owner, --deliverable and --check")
             state, n = cycle_edit(space, lambda st: cycles.add_subtask(
-                st, args.owner, args.deliverable, args.check, needs or (), args.amendment, args.check_cmd))
+                st, args.owner, args.deliverable, args.check, needs or (), args.amendment, args.check_cmd,
+                files or ()))
             print(f"subtask {n} added ({args.owner}, proposed)")
         elif args.n is None:
             raise TeamError(f"`cycle subtask {args.op}` needs the subtask number")
         elif args.op == "edit":
             cycle_edit(space, lambda st: cycles.edit_subtask(st, args.n, args.owner, args.deliverable,
-                                                             args.check, needs, args.amendment, args.check_cmd))
+                                                             args.check, needs, args.amendment, args.check_cmd,
+                                                             files))
             print(f"subtask {args.n} changed (back to proposed: its owner agrees again)")
         else:
             cycle_edit(space, lambda st: cycles.remove_subtask(st, args.n))
             print(f"subtask {args.n} removed")
+        if args.op != "rm":
+            for a, b, path in cycles.file_conflicts(active_cycle(space)["subtasks"]):
+                print(f"note: subtasks {a} and {b} both write {path}; split it, or let one need the other")
+    elif action == "review":
+        refuse_members(space, me, "recording the plan review")
+        answers = {key: getattr(args, key) for key, _ in cycles.REVIEW}
+        state, _ = cycle_edit(space, lambda st: cycles.review(st, answers, args.by or "a fresh subagent"))
+        print(f"plan review recorded for subtasks {', '.join(str(s['n']) for s in state['subtasks'])}; commit "
+              "plan.md and the cycle's JSON before asking for the approval")
     elif action == "propose":
         refuse_members(space, me, "`cycle propose`")
         state = active_cycle(space)
@@ -3747,6 +3908,7 @@ def _cycle(args):
                 print(f"subtask {s['n']}: {s['owner']} has no running agent; not asked")
                 continue
             needs = f" It needs subtask(s) {', '.join(map(str, s['needs']))} first." if s.get("needs") else ""
+            needs += f" It may write only: {', '.join(s['files'])}." if s.get("files") else ""
             prompt(pane["pane_id"], (
                 f"[horchestra] cycle {state['id']:03d} \"{state['title']}\", subtask {s['n']} is proposed for you. "
                 f"Deliverable: {s['deliverable']}. Acceptance check: {s['check']}.{needs} "
@@ -3844,7 +4006,8 @@ def cmd_assign(args):
             raise TeamError(f"subtask {sub['n']} was reopened: say what to fix, "
                             f"`horchestra-team assign {role} --subtask {sub['n']} \"<the fixes>\"`")
         text = (f"Cycle {cycle['id']:03d}, subtask {sub['n']}: {sub['deliverable']}. Acceptance check: "
-                f"{sub['check']}." + (f" {text}" if text else ""))
+                f"{sub['check']}." + (f" Write only: {', '.join(sub['files'])}; anything else goes through the "
+                                      "orchestrator first." if sub.get("files") else "") + (f" {text}" if text else ""))
         extra = {"cycle": cycle["id"], "subtask": sub["n"]}
     elif getattr(args, "explore", None) is not None:
         state = explore_for_task(space, role, args.explore, cycle)
@@ -4093,6 +4256,9 @@ def cmd_hook_status(_args):
         return
     pane = hc.call_quiet("pane", "get", pane_id)
     pane = (pane or {}).get("pane") or {}
+    if tokens_of(pane).get(hc.TOKEN_ROLE) == ORCHESTRATOR:
+        context_notice(pane)
+        return
     space, role = team_of_pane(pane)
     if not space:
         return
@@ -4262,6 +4428,8 @@ def main(argv=None):
                            "model, skills, MCPs, writes and the working agreement")
     hire.add_argument("--worktree", action="store_true",
                       help="give the member its own git worktree and branch (merged with `merge`)")
+    hire.add_argument("--verifier", action="store_true",
+                      help="it checks others' work: gets the prove-checks skill (implied when the role is named verifier)")
     hire.add_argument("--arg", action="append", help="extra agent CLI arg (repeatable)")
     hire.add_argument("--profile", help="role profile folder in .orchestra/roles (default: the role's own)")
     hire.add_argument("--uses-skill", action="append", help="skill the member must use (repeatable)")
@@ -4343,6 +4511,7 @@ def main(argv=None):
     subtask_p.add_argument("--deliverable")
     subtask_p.add_argument("--check", help="the acceptance check: how we know it is right")
     subtask_p.add_argument("--check-cmd", help="shell command that passes only when the check holds; done and verify run it")
+    subtask_p.add_argument("--files", help="what the subtask may write: paths or globs, comma separated")
     subtask_p.add_argument("--needs", help="subtasks to finish first, e.g. 1,2")
     subtask_p.add_argument("--amendment", type=int, help="the approved amendment allowing a change after the freeze")
     for name, arg, what in (("agree", None, "agree to your subtask (its owner)"),
@@ -4353,6 +4522,10 @@ def main(argv=None):
         p.add_argument("n", type=int)
         if arg:
             p.add_argument(arg, nargs="+")
+    review_p = cycle_sub.add_parser("review", help="record a fresh reviewer's answers about the plan (plan phase)")
+    for key, label in cycles.REVIEW:
+        review_p.add_argument("--" + key, required=True, help=f"{label} the answer, and what was changed for it")
+    review_p.add_argument("--by", help="who reviewed (default: a fresh subagent)")
     amend_p = cycle_sub.add_parser("amend", help="record a change to the frozen plan (needs the human)")
     amend_p.add_argument("text", nargs="+")
     explore_p = sub.add_parser("explore", help="try ideas outside any cycle; findings stay claims until a cycle confirms them")
@@ -4371,8 +4544,12 @@ def main(argv=None):
     eclose.add_argument("n", nargs="?", type=int)
     explore_p.set_defaults(func=cmd_explore, n=None, text=[], evidence="", finding=None)
     cycle_p.set_defaults(func=cmd_cycle, title=None, why=None, text=None, op=None, n=None, owner=None,
-                         deliverable=None, check=None, needs=None, amendment=None, check_cmd=None, size=None,
+                         deliverable=None, check=None, needs=None, amendment=None, check_cmd=None, size=None, files=None,
                          from_explore=None, findings=None)
+    handover_p = sub.add_parser("handover", help="clear the orchestrator's conversation; a fresh one goes on from the plan")
+    handover_p.add_argument("text", nargs="*", help="what is done, what comes next, open points")
+    handover_p.add_argument("--run", metavar="SESSION", help=argparse.SUPPRESS)
+    handover_p.set_defaults(func=cmd_handover)
     cancel = sub.add_parser("cancel", help="cancel a task (orchestrator)")
     cancel.add_argument("id", type=int)
     cancel.add_argument("reason", nargs="*")
