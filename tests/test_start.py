@@ -1,0 +1,110 @@
+"""Starting a team with `up`, and restarting its agents with `respawn`."""
+
+import os
+import subprocess
+from unittest import mock
+
+from tests import helpers  # noqa: F401
+from tests.test_journeys import JourneyCase
+import team
+
+
+class UpTest(JourneyCase):
+    def shell(self):
+        return self.herdr.root_pane(self.herdr.add_tab(self.ws, "shell"))
+
+    def up(self, pane, *argv, detached=True):
+        """`up` as the background process does it, or as typed in `pane`."""
+        with mock.patch.dict(os.environ):
+            if not detached:
+                os.environ.pop("HORCHESTRA_DETACHED")  # the tests set it, so nothing forks by accident
+            return self.ok("up", *argv, pane=pane)
+
+    def test_up_starts_the_orchestrator_in_the_shell_it_was_typed_in(self):
+        pane = self.shell()
+        out = self.up(pane)
+        self.assertIn("team ready", out)
+        self.assertEqual(self.pane_of("orchestrator")["pane_id"], pane)
+        self.assertEqual(self.herdr.pane(pane)["agent"], "claude")
+        self.assertEqual(self.team_data()["orchestrator"]["kind"], "claude")
+        self.assertEqual(len(self.herdr.map_panes(self.ws)), 1)
+        self.assertIn(self.team_file, self.registry())
+
+    def test_up_again_changes_nothing(self):
+        pane = self.shell()
+        self.up(pane)
+        self.assertEqual(len(self.herdr.launches), 1)
+        self.up(pane)
+        self.assertEqual(len(self.herdr.launches), 1)
+
+    def test_up_typed_in_a_shell_finishes_in_the_background(self):
+        pane = self.shell()
+        with mock.patch.object(subprocess, "Popen") as popen:
+            out = self.up(pane, "--no-map", detached=False)
+        self.assertIn("starting the orchestrator in this pane", out)
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[-2:], ["up", "--no-map"])
+        self.assertEqual(popen.call_args.kwargs["env"]["HORCHESTRA_DETACHED"], "1")
+        self.assertIsNone(self.herdr.pane(pane)["agent"])
+
+    def test_up_with_another_kind_is_refused_while_the_orchestrator_runs(self):
+        pane = self.shell()
+        self.up(pane)
+        code, _, err = self.run_team("up", "--kind", "agy", pane=pane)
+        self.assertEqual(code, 1)
+        self.assertIn("already running", err)
+
+
+class RespawnTest(JourneyCase):
+    def setUp(self):
+        super().setUp()
+        self.init_team()
+        self.hire("fe", "frontend")
+        self.hire("be", "backend")
+        self.ok("hire", "verifier", "--kind", "agy", "--task", "check")
+
+    def test_all_restarts_every_claude_member_with_its_conversation(self):
+        before = {r: self.member(r)["session"] for r in ("fe", "be")}
+        self.herdr.launches.clear()
+        out = self.ok("respawn", "--all")
+        self.assertEqual(len(self.herdr.launches), 2)
+        for launch, role in zip(self.herdr.launches, ("fe", "be")):
+            args = launch["args"]
+            self.assertEqual(args[args.index("--resume") + 1], before[role])
+        self.assertNotIn("respawned verifier", out)
+        self.assertNotIn("respawned orchestrator", out)
+
+    def test_an_orchestrator_restarting_itself_finishes_in_the_background(self):
+        with mock.patch.dict(os.environ), mock.patch.object(subprocess, "Popen") as popen:
+            os.environ.pop("HORCHESTRA_DETACHED")
+            out = self.ok("respawn", "orchestrator")
+        self.assertIn("respawning in the background", out)
+        self.assertEqual(popen.call_args.args[0][-2:], ["respawn", "orchestrator"])
+
+    def test_a_working_member_is_not_restarted_without_force(self):
+        self.herdr.set_status(self.pane_of("fe")["pane_id"], "working")
+        code, _, err = self.run_team("respawn", "fe")
+        self.assertEqual(code, 1)
+        self.assertIn("is working", err)
+        self.ok("respawn", "fe", "--force")
+
+
+class RestrictionTest(JourneyCase):
+    """A member's limits hold from team.toml to its launch."""
+
+    def args_for(self, **member):
+        self.init_team()
+        space = team.Space(self.ws, self.team_file, self.team_data())
+        member = {"role": "fe", "kind": "claude", "task": "x", **member}
+        return team.member_args(space, member, team.load_profile(space, member))
+
+    def settings(self, args):
+        with open(args[args.index("--settings") + 1]) as fh:
+            return fh.read()
+
+    def test_write_limits_reach_the_agents_hook(self):
+        self.assertIn("writes_guard.py", self.settings(self.args_for(writes=["src/*"])))
+
+    def test_an_mcp_that_cannot_be_read_stops_the_start(self):
+        with self.assertRaises(team.TeamError):
+            self.args_for(mcps=["missing"])

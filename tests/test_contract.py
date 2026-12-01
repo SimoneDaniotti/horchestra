@@ -35,6 +35,7 @@ import agentmap
 import herdr_client as hc
 import install
 import team
+import teamfile
 import toggle
 import views
 
@@ -1179,7 +1180,7 @@ class CommandShapeTest(FixtureTestCase):
                 cut = args.index("--")
                 herdr_part, claude_part = args[:cut], args[cut + 1:]
                 self.assertEqual(check_argv(herdr_part), [])
-                for flag in team.RESERVED_CLAUDE_FLAGS:
+                for flag in teamfile.RESERVED_CLAUDE_FLAGS:
                     self.assertNotIn(flag, herdr_part)
                 seen |= {a for a in claude_part if a.startswith("-")}
                 self.assertEqual(herdr_part[herdr_part.index("--timeout") + 1], str(team.START_TIMEOUT_MS))

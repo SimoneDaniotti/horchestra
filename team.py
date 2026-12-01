@@ -17,7 +17,6 @@ import argparse
 import contextlib
 import copy
 import datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -25,7 +24,6 @@ import re
 import shlex
 import sys
 import time
-import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
@@ -41,12 +39,18 @@ import outbox  # noqa: E402
 import roles  # noqa: E402
 import tasks  # noqa: E402
 import worktree  # noqa: E402
+from guides import (  # noqa: E402
+    APPROVE_HOW, EXPLORE_GUIDE, FRESH_NOTE, GLOSSARY_RULE, LIGHT_PLAN_GUIDE, PHASE_GUIDE, REPORT_HOWTO,
+    RESUME_NOTE, RETRO_GUIDE, SIMPLE_CODE, TASK_HOWTO,
+)
+from screen import PROMPT_CHARS, PROMPT_CONTEXT, _always_option, permission_prompt  # noqa: E402
+from teamfile import (  # noqa: E402
+    TEAM_FILE, ORCHESTRATOR, ROLE_RE, SKILL_RE, MEMORY_CHOICES, PROFILE_KINDS, TeamError,
+    find_team_file, project_root, is_unsafe_root, load, validate, validate_entry, agy_allow, dump, save, create_team, new_team,
+)
 
 PLUGIN_ROOT = os.path.dirname(os.path.realpath(__file__))
-TEAM_FILE = "team.toml"
 LABEL_PREFIX = "team:"
-ORCHESTRATOR = "orchestrator"
-ROLE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,23}$")
 AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")  # Herdr agent names
 START_TIMEOUT_MS = 90000
 READY_WAIT_MS = 300000
@@ -63,12 +67,10 @@ WRITES_GUARD = os.path.join(PLUGIN_ROOT, "writes_guard.py")
 SETUP_DOC = os.path.join("docs", "agents", "issue-tracker.md")  # /setup-matt-pocock-skills writes it
 RETRO_AFTER = 8  # tasks done since the last retro before offering /retro
 DEFAULT_COMMIT_SKILL = "commit_custom"
-SKILL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}")
 # claude-mem (github.com/thedotmack/claude-mem): optional memory across
 # sessions, for the orchestrator only. Each orchestrator's human chooses once
 # ([orchestrator] memory = "on" | "off"); members never load it.
 MEMORY_PLUGIN = "claude-mem@thedotmack"
-MEMORY_CHOICES = ("on", "off")
 MEMORY_INSTALL = (
     "claude-mem is not installed. The human installs it once, in a terminal outside the agents:\n"
     "  DO_NOT_TRACK=1 npx claude-mem install --ide claude-code --provider claude --no-auto-start\n"
@@ -104,346 +106,21 @@ def agent_file():
     return os.path.join(roles.claude_config_dir(), "agents", "orchestrator.md")
 
 
-# Claude flags Horchestra sets itself; user args must not override them.
-RESERVED_CLAUDE_FLAGS = frozenset({
-    "--agent", "--settings", "--add-dir", "--resume", "-r", "--continue", "-c",
-    "--system-prompt-snapshot", "--name", "-n", "--append-system-prompt",
-    "--append-system-prompt-file", "--system-prompt", "--system-prompt-file",
-})
 # The most capable Claude model: the alias follows its newest version. `args` in team.toml overrides it.
 ORCHESTRATOR_MODEL = "fable"
-# Antigravity flags Horchestra sets itself for an agy member.
-RESERVED_AGY_FLAGS = frozenset({"--agent", "--settings", "--conversation", "--continue", "-c"})
-# Kinds whose role profile is applied at launch (a generated agent file), not
-# pasted into their first message.
-PROFILE_KINDS = ("claude", "agy")
 # Kinds whose recorded conversation Horchestra can resume itself.
 RESUMABLE_KINDS = ("claude", "codex", "agy")
-STRING_FIELDS = ("role", "kind", "task", "session", "cwd", "profile", "reports_to", "brief",
-                 "call_when", "handoff", "reporting", "agent_name", "memory", "factory")
 # Onboarding agreements: (team.toml key, how the member's instructions phrase it).
 ONBOARDING = (
     ("call_when", "The orchestrator brings you in for"),
     ("handoff", "How you receive work"),
     ("reporting", "When to report back"),
 )
-SKILL_FIELDS = ("uses_skills", "only_skills", "deny_skills")
-
-
-class TeamError(Exception):
-    pass
-
-
 class CycleMoved(TeamError):
     """The cycle changed between checking its gate and moving it."""
 
 
 # ---- team.toml ----------------------------------------------------------
-
-
-def find_team_file(start):
-    """Walk up from `start` looking for team.toml.
-
-    A member's git worktree holds its own copy of a tracked team.toml, so
-    from inside `<project>/.worktrees/` the project's own file wins.
-    """
-    owner = worktree.owner_root(start)
-    if owner and os.path.isfile(os.path.join(owner, TEAM_FILE)):
-        return os.path.join(owner, TEAM_FILE)
-    path = os.path.abspath(start)
-    while True:
-        candidate = os.path.join(path, TEAM_FILE)
-        if os.path.isfile(candidate):
-            return candidate
-        parent = os.path.dirname(path)
-        if parent == path:
-            return None
-        path = parent
-
-
-def project_root(start):
-    """Git root of `start` if there is one, else `start` itself.
-
-    A .git in the home folder or at / (a dotfiles repo) is not a project.
-    """
-    path = os.path.abspath(start)
-    walk = path
-    while True:
-        if os.path.exists(os.path.join(walk, ".git")) and not is_unsafe_root(walk):
-            return walk
-        parent = os.path.dirname(walk)
-        if parent == walk:
-            return path
-        walk = parent
-
-
-def is_unsafe_root(folder):
-    """The home folder or the filesystem root: never a team's project folder.
-
-    A team.toml there is found from every project below it and registered
-    for the restart hook, so it is only created when asked for with --file.
-    """
-    folder = os.path.realpath(folder)
-    return folder == os.path.realpath(os.path.expanduser("~")) or os.path.dirname(folder) == folder
-
-
-class Team(dict):
-    """team.toml as read, with a copy of what was read (`base`) so a save only writes its own changes."""
-
-    base = None
-
-
-def load(path):
-    data = read_team(path)
-    validate(data, os.path.dirname(os.path.abspath(path)), path)
-    team = Team(data)
-    team.base = copy.deepcopy(data)
-    return team
-
-
-def read_team(path):
-    try:
-        with open(path, "rb") as fh:
-            data = tomllib.load(fh)
-    except (OSError, ValueError) as exc:
-        # TOMLDecodeError and UnicodeDecodeError (a file that is not UTF-8)
-        # are both ValueErrors: a bad team.toml is a TeamError, not a crash.
-        raise TeamError(f"cannot read {path}: {exc}") from exc
-    orch = data.get("orchestrator")
-    data["orchestrator"] = orch if isinstance(orch, dict) else {}
-    data["orchestrator"].setdefault("kind", "claude")
-    members = data.get("member")
-    members = [m for m in members if isinstance(m, dict)] if isinstance(members, list) else []
-    seen = set()
-    for m in members:
-        role = m.get("role")
-        if not isinstance(role, str) or not ROLE_RE.match(role):
-            raise TeamError(f"invalid member role {role!r} in {path}")
-        if role.lower() in seen or role.lower() == ORCHESTRATOR:
-            raise TeamError(f"duplicate member role {role!r} in {path}")
-        seen.add(role.lower())
-    data["member"] = members
-    for entry in (data["orchestrator"], *members):
-        if isinstance(entry.get("args"), str):
-            entry["args"] = [entry["args"]]  # one string is one argument
-    return data
-
-
-def validate(team, root, path="team.toml"):
-    """Check field types so a bad team.toml fails here, with the field named.
-
-    `args` may be a single string, which is one argument (not split on spaces).
-    """
-    if "default_kind" in team and not isinstance(team["default_kind"], str):
-        raise TeamError(f"{path}: default_kind must be a string")
-    for key in ("git_guard",):
-        if key in team and not isinstance(team[key], bool):
-            raise TeamError(f"{path}: {key} must be true or false")
-    if "integration_branch" in team and not isinstance(team["integration_branch"], str):
-        raise TeamError(f"{path}: integration_branch must be a string")
-    if "name_tabs" in team and not isinstance(team["name_tabs"], bool):
-        raise TeamError(f"{path}: name_tabs must be true or false")
-    if "kit" in team and not isinstance(team["kit"], bool):
-        raise TeamError(f"{path}: kit must be true or false")
-    if "commit_skill" in team and not isinstance(team["commit_skill"], str):
-        raise TeamError(f"{path}: commit_skill must be a string (\"\" turns the rule off)")
-    if "cycles" in team and not isinstance(team["cycles"], bool):
-        raise TeamError(f"{path}: cycles must be true or false")
-    if "deny_skills" in team:
-        _check_strings(team["deny_skills"], f"{path}: deny_skills")
-    if "agy_allow" in team:
-        _check_allow(team["agy_allow"], f"{path}: agy_allow")
-    entries = [("orchestrator", team["orchestrator"])]
-    entries += [(f"member[{i}] ({m['role']})", m) for i, m in enumerate(team["member"])]
-    for where, entry in entries:
-        validate_entry(team, entry, root, f"{path}: {where}")
-
-
-def validate_entry(team, entry, root, where):
-    for key in STRING_FIELDS:
-        if key in entry and not isinstance(entry[key], str):
-            raise TeamError(f"{where}.{key} must be a string")
-    if "worktree" in entry and not isinstance(entry["worktree"], bool):
-        raise TeamError(f"{where}.worktree must be true or false")
-    if entry.get("repo_setup") not in (None, "declined"):
-        raise TeamError(f"{where}.repo_setup must be \"declined\" when set")
-    if entry.get("memory") not in (None, *MEMORY_CHOICES):
-        raise TeamError(f"{where}.memory must be one of {', '.join(MEMORY_CHOICES)}")
-    if "args" in entry:
-        _check_strings(entry["args"], f"{where}.args", allow_one=False)
-    for key in SKILL_FIELDS:
-        if key in entry:
-            _check_strings(entry[key], f"{where}.{key}")
-    if "agy_allow" in entry:
-        _check_allow(entry["agy_allow"], f"{where}.agy_allow")
-    for key in ("writes", "mcps"):
-        if key in entry:
-            _check_strings(entry[key], f"{where}.{key}", allow_one=False)
-    cwd = entry.get("cwd")
-    if cwd:
-        inside = os.path.realpath(os.path.join(root, cwd))
-        base = os.path.realpath(root)
-        if os.path.isabs(cwd) or os.path.commonpath([inside, base]) != base:
-            raise TeamError(f"{where}.cwd must be a folder inside {root} (relative to team.toml)")
-    kind = entry.get("kind") or team.get("default_kind", "claude")
-    if kind in PROFILE_KINDS:
-        clash = reserved_args(entry.get("args") or [], kind)
-        if clash:
-            raise TeamError(f"{where}.args: {', '.join(clash)} is set by Horchestra itself; "
-                            "remove it (use a role profile for instructions and skill rules)")
-
-
-def _check_strings(value, where, allow_one=True):
-    if allow_one and isinstance(value, str):
-        return
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise TeamError(f"{where} must be a list of strings")
-
-
-def _check_allow(value, where):
-    _check_strings(value, where, allow_one=False)
-    for prefix in value:
-        if not prefix.strip() or ")" in prefix:
-            raise TeamError(f"{where}: {prefix!r} must be a command prefix such as \"uv run\"")
-
-
-def agy_allow(team, entry):
-    """Command prefixes an agy agent runs without asking: team-wide, then its own."""
-    return [*team.get("agy_allow", []), *entry.get("agy_allow", [])]
-
-
-def reserved_args(args, kind="claude"):
-    """User args that would override a flag Horchestra sets (flag or flag=value)."""
-    reserved = RESERVED_AGY_FLAGS if kind == "agy" else RESERVED_CLAUDE_FLAGS
-    return [a for a in args if isinstance(a, str) and a.split("=", 1)[0] in reserved]
-
-
-def _value(value):
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return repr(value)
-    if isinstance(value, list):
-        return "[" + ", ".join(_value(v) for v in value) + "]"
-    # JSON string escapes are valid TOML basic-string escapes.
-    return json.dumps(str(value), ensure_ascii=False)
-
-
-def _table(lines, header, table):
-    lines.append(header)
-    for key, value in table.items():
-        if value is None or isinstance(value, dict):
-            continue
-        lines.append(f"{key} = {_value(value)}")
-    lines.append("")
-
-
-def dump(team):
-    lines = [
-        "# Agent team for this space, managed by `horchestra-team`.",
-        "# The orchestrator hires and fires members; edit by hand, then run",
-        "# `horchestra-team sync` to apply.",
-        "",
-    ]
-    for key, value in team.items():
-        if key not in ("orchestrator", "member") and value is not None and not _is_table(value):
-            lines.append(f"{key} = {_value(value)}")
-    if lines[-1] != "":
-        lines.append("")
-    _table(lines, "[orchestrator]", team["orchestrator"])
-    for member in team["member"]:
-        _table(lines, "[[member]]", member)
-    return "\n".join(lines)
-
-
-def _is_table(value):
-    return isinstance(value, dict) or (isinstance(value, list) and any(isinstance(v, dict) for v in value))
-
-
-@contextlib.contextmanager
-def team_lock(path):
-    """Held only while team.toml is read and written back, never while an agent starts."""
-    folder = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)  # the folder itself: no lock file to leave
-    try:
-        fcntl.flock(folder, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(folder)
-
-
-def merge_fields(base, mine, disk):
-    """`disk` with the fields that changed from `base` to `mine`."""
-    out = dict(disk)
-    for key in {**base, **mine}:
-        if key not in mine:
-            if disk.get(key) == base[key]:  # changed by another command meanwhile: theirs stays
-                out.pop(key, None)
-        elif key not in base or base[key] != mine[key]:
-            out[key] = mine[key]
-    return out
-
-
-def merge_team(base, mine, disk):
-    """`disk` with this command's own changes: another command may have saved meanwhile."""
-    def top(team):
-        return {k: v for k, v in team.items() if k not in ("orchestrator", "member")}
-
-    def by_role(team):
-        return {m["role"]: m for m in team["member"]}
-
-    out = merge_fields(top(base), top(mine), top(disk))
-    out["orchestrator"] = merge_fields(base["orchestrator"], mine["orchestrator"], disk["orchestrator"])
-    was, now, saved = by_role(base), by_role(mine), by_role(disk)
-    added = [r for r in now if r not in was]
-    taken = {r.lower() for r in saved}
-    for role in added:
-        if role.lower() in taken:
-            raise TeamError(f"{role} was added to {TEAM_FILE} by another command meanwhile")
-    # A member this command fired is gone; one another command fired stays gone.
-    out["member"] = [merge_fields(was[r], now[r], m) if r in now and r in was else m
-                     for r, m in saved.items() if r in now or r not in was]
-    out["member"] += [now[r] for r in added]
-    return out
-
-
-def save(path, team):
-    """Write team.toml; a team that was loaded from it keeps what others saved since."""
-    with team_lock(path):
-        if getattr(team, "base", None) is not None and os.path.exists(path):
-            merged = merge_team(team.base, team, read_team(path))
-            # In place: callers hold on to the member entries of this team.
-            entries = {m["role"]: m for m in team["member"]}
-            members = []
-            for fresh in merged["member"]:
-                entry = entries.get(fresh["role"], fresh)
-                if entry is not fresh:
-                    entry.clear()
-                    entry.update(fresh)
-                members.append(entry)
-            orch = team["orchestrator"]
-            fresh_orch = dict(merged["orchestrator"])
-            orch.clear()
-            orch.update(fresh_orch)
-            team.clear()
-            team.update(merged)
-            team["orchestrator"], team["member"] = orch, members
-            team.base = copy.deepcopy(dict(team))
-        tmp = path + ".tmp"
-        with open(tmp, "w") as fh:
-            fh.write(dump(team))
-        os.replace(tmp, path)
-
-
-def create_team(path):
-    """Write a new team.toml unless another command has just written one."""
-    with team_lock(path):
-        if not os.path.exists(path):
-            with open(path, "w") as fh:
-                fh.write(dump(new_team()))
-
-
-def new_team(kind="claude"):
-    return {"default_kind": kind, "orchestrator": {"kind": kind}, "member": []}
 
 
 # ---- herdr context ------------------------------------------------------
@@ -849,14 +526,6 @@ def name_tabs(space, log=print):
                 tabs[tab] = role
 
 
-# The project's words, settled with the human during /grill-with-docs.
-GLOSSARY_RULE = ("Words: the project's terms are defined in GLOSSARY.md at the project root (and its "
-                 "decisions in docs/adr/), written with the human while aligning each cycle. Read it before "
-                 "your first task and again when it changes; use its terms in code, tests and reports. When a "
-                 "brief uses a word it does not define, or uses one differently, ask the orchestrator instead "
-                 "of guessing. ")
-
-
 def team_context(space, role):
     """Standing member instructions (a Claude member's session agent holds them)."""
     entry = space.entry(role) or {}
@@ -931,10 +600,6 @@ def explore_rules(task):
             "\"<the claim>\" --evidence \"<files, commands, numbers>\"`, dead ends too.")
 
 
-# Said in the task, so it does not depend on the skill's description being noticed.
-SIMPLE_CODE = "For any code you write, follow the simple-code skill if you have it."
-
-
 def task_prompt(task):
     if task.get("explore"):
         return (f"[horchestra] task #{task['id']} from the orchestrator: {task['text']}\n\n"
@@ -960,27 +625,6 @@ def load_profile(space, member):
                           else ())
     except roles.RoleError as exc:
         raise TeamError(str(exc)) from exc
-
-
-TASK_HOWTO = (
-    "Work arrives as numbered tasks (`[horchestra] task #N ...`). When task #N is "
-    "finished, run `horchestra-team done N \"<one-line summary>\"`; it tells the "
-    "orchestrator and updates the map, so there is no need to message it as well. "
-    "If you cannot finish it (missing access, a decision outside your role), run "
-    "`horchestra-team blocked N \"<why>\"` and stop. "
-    "Run every `horchestra-team` command on its own, never joined to another with && or ;: "
-    "a joined command needs a permission that the plain one does not. "
-)
-
-REPORT_HOWTO = (
-    "Keep the human's agent map current: at each milestone run "
-    "`horchestra-team report \"<short status, e.g. tests 3/5 passing>\"`. If you "
-    "need a decision from the human, run "
-    "`horchestra-team report --needs-you \"<the question>\"`, ask it, and stop. "
-    "`report` only updates the map; to tell the orchestrator something (you "
-    "finished, committed, or are blocked), run "
-    "`horchestra-team message orchestrator \"<message>\"`. "
-)
 
 
 def orchestrator_protocol(space, team):
@@ -1588,18 +1232,6 @@ def needs_reapply(space, member, st):
     before = st.get("terminals", {}).get(member["role"])
     return bool(before) and before != pane.get("terminal_id")
 
-
-RESUME_NOTE = (
-    "[horchestra] Herdr restarted and resumed this session. {missing}Run "
-    "`horchestra-team status` before continuing; do not redo finished work."
-)
-
-FRESH_NOTE = (
-    "[horchestra] Herdr restarted and your previous orchestrator conversation "
-    "could not be resumed, so you are a fresh orchestrator for the existing "
-    "team in team.toml. {missing}Run `horchestra-team status`, read members' "
-    "recent output with `herdr agent read`, and continue coordinating."
-)
 
 RESUMED_GRACE_SECONDS = 45  # once some agents resumed, wait this long for the rest
 UNRESUMED_GRACE_SECONDS = 180  # when nothing resumed yet (client may attach late)
@@ -3019,75 +2651,6 @@ def cmd_fire(args):
 
 # ---- cycles -------------------------------------------------------------
 
-# What the orchestrator does in each phase ({plan} is the plan.md path).
-REVIEW_HOW = ("give a fresh subagent, or a member that wrote none of it, only the path of plan.md; it changes nothing "
-              "and answers four questions: does the plan serve the goal, is it complete, is it safe, can it be "
-              "built first time. Write every finding into the plan or a subtask, then record the answers with "
-              "`horchestra-team cycle review --goal \"...\" --complete \"...\" --safe \"...\" --buildable \"...\" "
-              "--by \"...\"`")
-PHASE_GUIDE = {
-    "align": ("Grill the human with /grill-with-docs (typed in for you) and write the Goal and "
-              "Decisions sections of {plan}. If the team has a tutor, read the human's learning records "
-              "first (its ROLE.md names the folder): explain less where they have shown they know, check "
-              "more where they did not. When both are written, ask the human to approve the alignment."),
-    "plan": ("Run /to-tickets (typed in for you), but record each subtask with `horchestra-team "
-             "cycle subtask add --owner ROLE --deliverable \"...\" --check \"...\" --check-cmd \"...\" "
-             "[--needs N,M]`: they render into {plan}; do not open GitHub issues for them. "
-             "Give each --files \"a.py,tests/x/*\": what it may write. Two subtasks of different owners may "
-             "share a file only when one needs the other. "
-             "--check-cmd is a shell command that passes only when the acceptance check holds "
-             "(tests, a replication script within tolerance); `done` and `cycle verify` run it. "
-             "Staff from the factory when it has a fitting role (read its CATALOG.md; `hire ROLE "
-             "--from-factory [FACTORY_ROLE]` brings its agreement, so skip the onboarding interview "
-             "unless it does not fit). Fill the Team section with role, factory version and why. "
-             "Before proposing, have the plan reviewed by fresh eyes (" + REVIEW_HOW + "). "
-             "Then `horchestra-team cycle propose` sends each owner its subtasks to agree or "
-             "counter. When all agree, commit {plan} and ask the human to approve the plan; "
-             "approving freezes it."),
-    "implement": ("Assign each agreed subtask with `horchestra-team assign ROLE --subtask N` once "
-                  "the subtasks it needs are done. Members use the tdd skill on the acceptance "
-                  "check; `done` runs the subtask's check command and refuses while it fails. "
-                  "When every subtask is done, the cycle moves to verify by itself. A change of "
-                  "plan is `horchestra-team cycle amend \"<what, why>\"`, approved by the human. "
-                  "If a member reports a subtask infeasible or blocked, ask the human before you "
-                  "rescope or drop it."),
-    "verify": ("Review each done subtask with the code-review skill: Standards, and Spec against "
-               "the frozen plan and its acceptance check; its diff touches only the subtask's files. With a "
-               "verifier on the team, first have it run read-through, then prove-checks, on the subtasks it does "
-               "not own (`assign VERIFIER --adhoc \"use read-through, then prove-checks, on subtasks 1-4\"`): code "
-               "that misleads its reader, or a check that survives its break, is a reason to reopen; give "
-               "the human the other readability findings. Then `horchestra-team cycle verify N "
-               "\"<what you checked>\"` (it re-runs the check command), or `cycle reopen N \"<why>\"` "
-               "and assign it again. Offer the human `horchestra-team view subtask N` to see what a "
-               "subtask changed. {after_verify}"),
-    "closed": ("The cycle is closed; its retro comes later, with the other cycles closed since the last "
-               "retro (`horchestra-team retro` says when one is due). Start the next cycle with "
-               "`horchestra-team cycle start \"<title>\"`."),
-}
-RETRO_GUIDE = ("Run the retro (/retro typed in for you) over cycles {cycles}, in three layers (see \"Retro\" "
-               "in your instructions): (1) project: per cycle, what went wrong per subtask and its one "
-               "cause, in the Project section of {doc}, with the quoted passages you relied on in "
-               "evidence.md next to it; (2) factory: always prepare proposals, uncommitted: `factory add "
-               "ROLE` for roles made here that worked, edits to factory roles that caused problems, and "
-               "rules for orchestrators in orchestrator/<topic>.md; then show them with `horchestra-team "
-               "view factory` for the human to accept or reject, and note the outcome in the Factory "
-               "section; (3) lessons: where the human seemed unsure, offer up to three topics as a lesson "
-               "(teach) or a walk (glitch-walk), and note them in the Lessons section. Each cycle's Process "
-               "cost line is in {doc}; propose one simplification for every rule you add. `horchestra-team "
-               "retro sessions` lists every conversation of these cycles. Then `horchestra-team retro close`.")
-LIGHT_PLAN_GUIDE = ("This is a light cycle: align and plan are one conversation. Run /grill-with-docs "
-                    "(typed in for you) briefly, write Goal and Decisions in {plan}, staff from the factory "
-                    "when a role fits (`hire ROLE --from-factory`, no interview needed), then record the "
-                    "subtasks yourself in to-tickets form with `horchestra-team cycle subtask add --owner "
-                    "ROLE --deliverable \"...\" --check \"...\" --check-cmd \"...\" --files \"...\"` (not GitHub "
-                    "issues), fill Team, have the plan reviewed (" + REVIEW_HOW + "), and `cycle propose`. When all agree, commit plan.md and the cycle's JSON "
-                    "and ask the human to approve the plan: their only approval in a light cycle.")
-APPROVE_HOW = ("ask with the question `horchestra-team cycle ask` gives (the human can tap it in the Claude "
-               "app), or the human presses y twice in the agent map's cycle section, uses Herdr's \"Approve this "
-               "space's cycle gate\" action, or runs `horchestra-team cycle approve` in a plain terminal; "
-               "a typed reply in chat does not count")
-
-
 def cycles_on(team):
     return team.get("cycles", True) is not False
 
@@ -3634,17 +3197,6 @@ def retro_line(space):
 
 
 # ---- explorations -------------------------------------------------------------
-
-EXPLORE_GUIDE = ("Exploration {n:03d} \"{title}\" is open: {doc}. Write the Question section first. Staff it "
-                 "with members that have no open cycle work, or hire for it (`hire ROLE --explore {n} --task "
-                 "\"...\"`), and assign with `horchestra-team assign ROLE --explore {n} \"...\"`. Code goes in "
-                 "{scratch} and is never imported. Each finding is recorded with `horchestra-team explore "
-                 "finding {n} \"<claim>\" --evidence \"...\"` and stays a claim: nothing found here is decided. "
-                 "When the question is answered enough, write the Handoff section and run `horchestra-team "
-                 "explore handoff {n}`: exploring stops there. Then ask the human which findings go into a full "
-                 "cycle (`horchestra-team cycle start \"<title>\" --from-explore {n} [--findings 1,3]`), where the "
-                 "alignment decides what to do with each and the cycle confirms it with an acceptance check.")
-
 
 def open_exploration(space, number):
     try:
@@ -4428,17 +3980,6 @@ def cmd_tasks(args):
 NUDGE_GRACE = 3.0  # seconds for a `done` run at the end of the turn to land
 NUDGE_EVERY = 600  # at most one notice per task per this many seconds
 IDLE_STATES = ("idle", "done")
-# A permission menu line: optional cursor, number, label ("> 1. Yes, run command").
-PROMPT_OPTION_RE = re.compile(r"^\s*(?:│\s*)?([>❯›])?\s*(\d)\.\s+(\S.*?)\s*│?\s*$")
-PROMPT_CONTEXT = 80  # lines above the menu searched for the request
-PROMPT_CHARS = 500  # longer requests go to a file, which the notice names
-# A line of the request that stands for lines the screen does not show, e.g. "⋯ (59 lines hidden)" or "… +12 lines".
-HIDDEN_RE = re.compile(r"[\[(]?([…⋯.]+ ?)?[\[(]*([+…⋯.]+ ?)?[\d,]+ (more |hidden )?lines?"
-                       r"( (hidden|omitted|collapsed|not shown|truncated|more))?[\])]*(\s*\(.*to .*\))?"
-                       r"|[\[(…⋯ .]*(truncated|output omitted)[\])…⋯ .]*", re.I)
-BOX_TOP_RE = re.compile(r"[╭┌].*|[─━═]{20,}")
-
-
 def event_pane_status(raw):
     """(pane_id, agent_status) from HERDR_PLUGIN_EVENT_JSON, or (None, None)."""
     try:
@@ -4469,46 +4010,6 @@ def team_of_pane(pane):
     return space, role
 
 
-def permission_prompt(text):
-    """(request, options, cursor, unseen) when `text` ends on a permission prompt, else None.
-
-    `unseen` says why part of the request is not on screen ("" when all of it
-    is): then nobody can judge it from here, so it is never approved from here.
-
-    A prompt is a numbered menu whose first option is "Yes" (Claude and
-    Antigravity both draw one); `options` maps number -> label, `cursor` is
-    the highlighted number and `request` the lines above the menu.
-    """
-    lines = text.rstrip().splitlines()
-    options, cursor, first = {}, None, None
-    for i, line in enumerate(lines):
-        m = PROMPT_OPTION_RE.match(line)
-        if not m:
-            continue
-        number = int(m.group(2))
-        if number == 1:
-            options, cursor, first = {}, None, i  # the last menu on screen wins
-        if first is None:
-            continue
-        options[number] = m.group(3).strip()
-        if m.group(1):
-            cursor = number
-    if first is None or not options.get(1, "").lower().startswith("yes"):
-        return None
-    above, unseen = [], "its start is not on screen"
-    for line in reversed(lines[max(0, first - PROMPT_CONTEXT):first]):
-        line = line.strip().strip("│").strip()
-        if BOX_TOP_RE.fullmatch(line):  # the prompt's own box: a command's --- or === does not end the request
-            if above:
-                unseen = ""
-                break
-            continue
-        above.insert(0, line)
-    if not unseen and any(HIDDEN_RE.fullmatch(line) for line in above):
-        unseen = "lines of it are hidden"
-    return " ".join(part for part in above if part), options, cursor or 1, unseen
-
-
 def permission_file(pane_id):
     return os.path.join(STATE_DIR, "permissions", re.sub(r"[^A-Za-z0-9_-]", "_", pane_id) + ".txt")
 
@@ -4523,12 +4024,6 @@ def request_text(request, pane_id):
         fh.write(request + "\n")
     os.replace(path + ".tmp", path)
     return f"{request[:PROMPT_CHARS]}… CUT SHORT, read all of it in {path}"
-
-
-def _always_option(options):
-    return next((n for n, label in sorted(options.items())
-                 if n > 1 and label.lower().startswith("yes") and ("always" in label.lower()
-                                                                   or "don't ask" in label.lower())), None)
 
 
 def blocked_notice(space, role, pane_id):

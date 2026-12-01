@@ -10,6 +10,7 @@ from unittest import mock
 from tests import helpers  # noqa: F401
 from tests.test_journeys import JourneyCase
 import team
+import teamfile
 
 TOML = '''default_kind = "claude"
 deny_skills = ["legacy-*", "openspec-*"]
@@ -104,7 +105,7 @@ class SaveTest(unittest.TestCase):
         self.assertNotIn("task", team.load(self.path)["member"][0])
 
     def test_a_save_waits_for_the_one_before_it(self):
-        with team.team_lock(self.path):
+        with teamfile.team_lock(self.path):
             script = f"import sys; sys.path.insert(0, {os.path.dirname(team.__file__)!r}); import team; " \
                      f"t = team.load({self.path!r}); t['integration_branch'] = 'main'; team.save({self.path!r}, t)"
             other = subprocess.Popen([sys.executable, "-c", script])
