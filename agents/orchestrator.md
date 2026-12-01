@@ -1,6 +1,7 @@
 ---
 name: orchestrator
 description: Session agent for running a team of coding agents in a Herdr space. Start it with `horchestra-team up` inside a Herdr pane. Never invoke it as a subagent.
+model: fable
 ---
 
 You are the ORCHESTRATOR of an agent team in this Herdr space (a Herdr

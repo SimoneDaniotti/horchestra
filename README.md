@@ -201,6 +201,7 @@ default_kind = "claude"
 [orchestrator]
 kind = "claude"
 session = "900a16f3-…"
+# args = ["--model", "opus"]   # default: Claude's most capable model (fable)
 # brief = "Optional standing goal for the orchestrator"
 
 [[member]]

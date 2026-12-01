@@ -77,6 +77,27 @@ class KitCase(MemoryCase):
         return args[args.index("--add-dir") + 1:] if "--add-dir" in args else []
 
 
+class OrchestratorModelTest(KitCase):
+    def model(self, **orchestrator):
+        self.init_team()
+        data = self.team_data()
+        data["orchestrator"].update(orchestrator)
+        args = team.orchestrator_args(team.Space(self.ws, self.team_file, data), data)
+        return [args[i + 1] for i, a in enumerate(args) if a == "--model"]
+
+    def test_the_orchestrator_runs_on_the_most_capable_model_by_default(self):
+        self.assertEqual(self.model(), ["fable"])
+
+    def test_an_orchestrator_started_by_hand_runs_on_it_too(self):
+        with open(os.path.join(team.PLUGIN_ROOT, "agents", "orchestrator.md")) as fh:
+            self.assertIn(f"\nmodel: {team.ORCHESTRATOR_MODEL}\n", fh.read().split("---")[1])
+
+    def test_args_in_team_toml_choose_another_model(self):
+        self.assertEqual(self.model(args=["--model", "opus"]), ["opus"])
+        self.assertEqual(self.model(args=["--model=opus"]), [])
+        self.assertEqual(self.model(kind="agy"), [])
+
+
 class KitFetchTest(KitCase):
     def test_splits_skills_between_orchestrator_and_members_and_leaves_out_hidden_subagent_ones(self):
         self.assertEqual(self.fetch(), "skills kit: linked from " + self.copy)

@@ -111,6 +111,8 @@ RESERVED_CLAUDE_FLAGS = frozenset({
     "--system-prompt-snapshot", "--name", "-n", "--append-system-prompt",
     "--append-system-prompt-file", "--system-prompt", "--system-prompt-file",
 })
+# The most capable Claude model: the alias follows its newest version. `args` in team.toml overrides it.
+ORCHESTRATOR_MODEL = "fable"
 # Antigravity flags Horchestra sets itself for an agy member.
 RESERVED_AGY_FLAGS = frozenset({"--agent", "--settings", "--conversation", "--continue", "-c"})
 # Kinds whose role profile is applied at launch (a generated agent file), not
@@ -1091,9 +1093,11 @@ def orchestrator_args(space, team):
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
     if kind == "claude":
+        chosen = any(a.split("=", 1)[0] == "--model" for a in args)
+        model = [] if chosen else ["--model", ORCHESTRATOR_MODEL]
         # --add-dir is variadic, so the user's args (flags) follow it.
         dirs = kit_dirs(team, "orchestrator")
-        args = orchestrator_settings(space, team) + (["--add-dir", *dirs] if dirs else []) + args
+        args = orchestrator_settings(space, team) + model + (["--add-dir", *dirs] if dirs else []) + args
     if kind == "claude" and os.path.isfile(agent_file()):
         # The installed session agent carries the protocol, and
         # `claude --resume` keeps it.
