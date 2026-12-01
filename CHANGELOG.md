@@ -54,6 +54,15 @@
 - Simple code: members get `simple-code` (named in every cycle and ad hoc
   task) and verifiers `read-through`, which reports code that is hard to
   understand. Orchestrators get `find-skills`: search and propose only.
+- A message waits while a dialog is open in the agent's pane, so its Enter no
+  longer answers the dialog for the human.
+- Hiring, respawning and resuming refresh the skills kit, so new skills reach
+  an agent without a new `up`.
+- A member's first task is sent once its screen is drawn, and checked to have
+  started a turn. A task typed but not sent is submitted, or the orchestrator
+  is told.
+- Antigravity conversations are recorded for the retro even without Herdr's
+  `antigravity-cli` integration.
 - `horchestra-team handover`: at half context the orchestrator's conversation
   is cleared and a fresh one continues from plan.md.
 - A calmer map: agents and cycle only. Cards show name and status (a second
