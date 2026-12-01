@@ -2,6 +2,7 @@ import collections
 import json
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -20,7 +21,8 @@ class BoardTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = os.path.join(tmp.name, "proj")
         os.makedirs(os.path.join(self.root, "sub"))
-        open(os.path.join(self.root, "team.toml"), "w").close()
+        with open(os.path.join(self.root, "team.toml"), "w") as fh:
+            fh.write('[[member]]\nrole = "econ"\n[[member]]\nrole = "audit"\n')
         self.panes = [{"pane_id": "w1:p1", "label": "team:econ", "cwd": os.path.join(self.root, "sub")},
                       {"pane_id": "w1:p2", "label": "team:orchestrator", "cwd": self.root}]
 
@@ -32,6 +34,24 @@ class BoardTest(unittest.TestCase):
     def test_finds_the_team_from_its_panes(self):
         self.assertEqual(board.find_root(self.panes), self.root)
         self.assertIsNone(board.find_root([{"pane_id": "x", "cwd": self.root}]))  # no team label
+
+    def test_the_gate_is_not_offered_while_an_owner_is_off_the_team(self):
+        cycles.start(self.root, "q")
+        with cycles.editing(self.root, 1) as st:
+            cycles.add_subtask(st, "ghost", "rows", "tests", files=["a.py"])
+        self.assertIn("owner ghost is not on the team", self.board().gate()[0])
+
+    def test_ages_are_right_in_summer_and_winter(self):
+        before = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Rome"
+        time.tzset()
+        try:
+            for stamp, epoch in (("2026-07-01T10:00:00Z", 1782900000), ("2026-12-01T10:00:00Z", 1796119200)):
+                self.assertEqual(board.age(stamp, now=epoch + 60), "1m")
+                self.assertEqual(cycles._when(stamp), epoch)
+        finally:
+            os.environ.pop("TZ") if before is None else os.environ.__setitem__("TZ", before)
+            time.tzset()
 
     def test_tasks_list_open_first_then_recent(self):
         tasks.add(self.root, "econ", "rows")

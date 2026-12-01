@@ -141,10 +141,6 @@ def dialog_in(screen):
     return bool(boxes) and is_dialog_footer(lines[boxes[-1] - 2])
 
 
-def dialog_open(pane_id):
-    return dialog_in(read_box(pane_id))
-
-
 def input_taken(pane_id):
     """Typing into this pane now would hit the human's draft or answer a dialog."""
     screen = read_box(pane_id)

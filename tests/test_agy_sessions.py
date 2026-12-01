@@ -48,6 +48,21 @@ class AgyConversationTest(unittest.TestCase):
         self.write(("[horchestra] task #1", 10, self.folder, "whose"))
         self.assertEqual(team.team_sessions(self.space, START), [])
 
+    def test_a_folder_shared_with_an_agy_orchestrator_is_ambiguous(self):
+        self.member.pop("cwd")
+        self.write(("[horchestra] task #1", 10, self.root, "whose"))
+        self.assertEqual(len(team.team_sessions(self.space, START)), 1)
+        self.space.team["orchestrator"] = {"kind": "agy"}
+        self.assertEqual(team.team_sessions(self.space, START), [])
+
+    def test_codex_conversations_are_found_where_codex_home_points(self):
+        folder = os.path.join(self.root, "codex", "sessions", "2026")
+        os.makedirs(folder)
+        open(os.path.join(folder, "rollout-abc.jsonl"), "w").close()
+        with mock.patch.dict(os.environ, {"CODEX_HOME": os.path.join(self.root, "codex")}):
+            self.assertTrue(team.session_on_disk("codex", "abc"))
+            self.assertFalse(team.session_on_disk("codex", "*"))
+
     def test_without_history_or_start_nothing_is_guessed(self):
         self.assertEqual(team.team_sessions(self.space, START), [])
         self.write(("[horchestra] task #1", 10, self.folder, "first"))

@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import subprocess
 import tempfile
@@ -8,8 +10,10 @@ from unittest import mock
 from tests import helpers  # noqa: F401
 from tests.test_journeys import JourneyCase
 import cycles
+import herdr_client as hc
 import retros
 import tasks
+import team
 
 REVIEWED = ["--goal", "yes", "--complete", "yes", "--safe", "yes", "--buildable", "yes"]
 
@@ -278,6 +282,81 @@ class CycleJourneyTest(JourneyCase):
         self.ok("assign", "econ", "--subtask", "1", "name the row id in every error")
         self.assertIn("name the row id in every error", tasks.load(self.project)["tasks"][-1]["text"])
 
+    def to_verify(self):
+        self.ok("cycle", "start", "q", pane=self.human)
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "agree", "1", pane=self.econ)
+        self.ok("cycle", "review", *REVIEWED)
+        fill(self.project, self.cyc(), goal="g", decisions="d", team="econ")
+        self.ok("cycle", "approve", pane=self.human)
+        self.ok("assign", "econ", "--subtask", "1")
+        task = tasks.load(self.project)["tasks"][-1]["id"]
+        self.ok("done", str(task), "rows", "--evidence", "pytest ok", pane=self.econ)
+        self.assertEqual(self.cyc()["phase"], "verify")
+
+    def test_a_subtask_whose_task_was_not_delivered_can_be_assigned_again(self):
+        self.to_verify()
+        self.ok("cycle", "reopen", "1", "errors lack the row id")
+        with mock.patch.object(team, "prompt", side_effect=hc.HerdrError("pane_not_found", "gone")):
+            self.assertIn("could not send", self.refused("assign", "econ", "--subtask", "1", "name the row"))
+        self.assertEqual(cycles.subtask(self.cyc(), 1)["status"], "reopened")
+        self.ok("assign", "econ", "--subtask", "1", "name the row")
+
+    def test_cancelling_a_subtasks_task_lets_it_be_assigned_again(self):
+        self.to_verify()
+        self.ok("cycle", "reopen", "1", "errors lack the row id")
+        self.ok("assign", "econ", "--subtask", "1", "name the row")
+        self.ok("cancel", str(tasks.load(self.project)["tasks"][-1]["id"]), "wrong brief")
+        self.assertEqual(cycles.subtask(self.cyc(), 1)["status"], "reopened")
+        self.ok("assign", "econ", "--subtask", "1", "name the row")
+
+    def test_a_failed_assignment_does_not_undo_a_later_one(self):
+        state = {"subtasks": [{"n": 1, "status": "reopened", "tasks": []}]}
+        before = cycles.assigned(state, 1, 7)
+        cycles.assigned(state, 1, 8)
+        cycles.unassigned(state, 1, 7, before)
+        self.assertEqual((state["subtasks"][0]["status"], state["subtasks"][0]["tasks"]), ("assigned", [8]))
+
+    def test_a_cycle_leaves_only_the_phase_whose_gate_was_checked(self):
+        self.ok("cycle", "start", "q", pane=self.human)
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "rows", "--check", "tests")
+        self.ok("cycle", "agree", "1", pane=self.econ)
+        self.ok("cycle", "review", *REVIEWED)
+        fill(self.project, self.cyc(), goal="g", decisions="d", team="econ")
+        self.ok("cycle", "approve", pane=self.human)
+        with cycles.editing(self.project, 1) as st:
+            st["subtasks"][0]["status"] = "verified"  # meets the gates of implement and verify
+        stale = self.cyc()
+        space = team.Space(self.ws, self.team_file, self.team_data())
+        me = {"pane_id": self.orch}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(team.auto_advance(space, me, stale))
+            self.assertFalse(team.auto_advance(space, me, stale))  # the same check, a moment later
+        self.assertEqual(self.cyc()["phase"], "verify")
+
+    def test_a_subtask_reopened_meanwhile_keeps_the_cycle_in_verify(self):
+        self.to_verify()
+        with cycles.editing(self.project, 1) as st:
+            st["subtasks"][0]["status"] = "verified"
+        checked = self.cyc()
+        with cycles.editing(self.project, 1) as st:
+            st["subtasks"][0]["status"] = "reopened"
+        space = team.Space(self.ws, self.team_file, self.team_data())
+        with self.assertRaises(team.TeamError):
+            team.cycle_transition(space, {"pane_id": self.orch}, checked)
+        self.assertEqual(self.cyc()["phase"], "verify")
+
+    def test_a_wrong_subtask_number_is_a_message_not_a_crash(self):
+        self.to_verify()
+        self.assertIn("99", self.refused("cycle", "verify", "99", "ok"))
+
+    def test_a_factory_problem_does_not_stop_a_cycle_from_closing(self):
+        self.to_verify()
+        with mock.patch.object(team, "record_track", side_effect=team.factory.FactoryError("no git")):
+            out = self.ok("cycle", "verify", "1", "ok")
+        self.assertIn("track record was not updated", out)
+        self.assertEqual(self.cyc()["phase"], "closed")
+
     def test_conversations_are_held_until_the_retro_and_released_at_close(self):
         import team
         econ_session = self.member("econ")["session"]
@@ -396,7 +475,20 @@ class CycleJourneyTest(JourneyCase):
                       self.refused("cycle", "approve", pane=self.human))
         git("add", "-A")
         git("commit", "-qm", "plan")
-        self.ok("cycle", "approve", pane=self.human)
+        space = team.Space(self.ws, self.team_file, self.team_data())
+        checked = self.cyc()
+        with cycles.editing(self.project, 1) as st:
+            st["subtasks"][0]["status"] = "countered"  # changed between the check and the move
+        git("add", "-A")
+        git("commit", "-qm", "changed")
+        with self.assertRaises(team.TeamError):
+            team.cycle_transition(space, {"pane_id": self.orch}, checked, route="test")
+        with cycles.editing(self.project, 1) as st:
+            st["subtasks"][0]["status"] = "agreed"
+        git("add", "-A")
+        git("commit", "-qm", "agreed again")
+        self.assertEqual(subprocess.run(["git", "-C", self.project, "tag"], capture_output=True).stdout, b"")
+        self.ok("cycle", "approve", pane=self.human)  # no leftover tag in the way
         self.assertEqual(self.cyc()["frozen_at"], "prereg/001-c9")
         tags = subprocess.run(["git", "-C", self.project, "tag"], capture_output=True, text=True).stdout
         self.assertIn("prereg/001-c9", tags)

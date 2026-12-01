@@ -179,6 +179,14 @@ class ExploreJourneyTest(JourneyCase):
     orch_prompts = test_cycles.CycleJourneyTest.orch_prompts
     refused = test_cycles.CycleJourneyTest.refused
 
+    def test_a_refused_exploration_hire_leaves_no_member_behind(self):
+        self.ok("explore", "start", "labels", pane=self.human)
+        self.ok("cycle", "start", "c9", pane=self.human)
+        self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", "out/*", "--deliverable", "r", "--check", "c")
+        self.ok("fire", "econ")
+        self.assertIn("open subtask", self.refused("hire", "econ", "--explore", "1", "--task", "look"))
+        self.assertEqual(self.team_data()["member"], [])
+
     def test_explore_runs_beside_the_cycle_and_seeds_a_full_one(self):
         out = self.ok("explore", "start", "cheaper", "labels", pane=self.human)
         self.assertIn("exploration 001 started: docs/explore/001-cheaper-labels/findings.md", out)

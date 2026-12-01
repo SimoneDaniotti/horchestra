@@ -34,7 +34,7 @@ import tomllib
 FOLDERS = ("roles", "projects", "skills", "mcps", "rules", "orchestrator", "overlays", "record")
 LOCAL_MD = "ROLE.local.md"
 MARKER = "FACTORY"  # in a project role folder: "<role>@<commit>"
-ROLE_FIELDS = ("purpose", "use_when", "avoid", "kind", "model", "skills", "uses_skills",
+ROLE_FIELDS = ("purpose", "use_when", "avoid", "kind", "model", "verifier", "skills", "uses_skills",
                "only_skills", "deny_skills", "mcps", "agy_allow", "writes",
                "call_when", "handoff", "reporting")
 LIST_FIELDS = ("skills", "uses_skills", "only_skills", "deny_skills", "mcps", "agy_allow", "writes")
@@ -183,7 +183,7 @@ def import_role(path, project_root, folder, name, member, project):
     data = read_role(path, name) if existed else {}
     data.update({k: v for k, v in {
         "purpose": data.get("purpose") or member.get("call_when") or member.get("task", "")[:200],
-        "kind": member.get("kind"), "model": model,
+        "kind": member.get("kind"), "model": model, "verifier": member.get("verifier"),
         "uses_skills": member.get("uses_skills"), "only_skills": member.get("only_skills"),
         "deny_skills": member.get("deny_skills"), "agy_allow": member.get("agy_allow"),
         "writes": member.get("writes"), "mcps": member.get("mcps"),

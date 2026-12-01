@@ -14,7 +14,10 @@ used to find and tag panes, never on their own to close or restart one.
 """
 
 import argparse
+import contextlib
+import copy
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -135,6 +138,10 @@ class TeamError(Exception):
     pass
 
 
+class CycleMoved(TeamError):
+    """The cycle changed between checking its gate and moving it."""
+
+
 # ---- team.toml ----------------------------------------------------------
 
 
@@ -184,9 +191,23 @@ def is_unsafe_root(folder):
     return folder == os.path.realpath(os.path.expanduser("~")) or os.path.dirname(folder) == folder
 
 
+class Team(dict):
+    """team.toml as read, with a copy of what was read (`base`) so a save only writes its own changes."""
+
+    base = None
+
+
 def load(path):
     if tomllib is None:
         raise TeamError("python 3.11+ is required to read team.toml")
+    data = read_team(path)
+    validate(data, os.path.dirname(os.path.abspath(path)), path)
+    team = Team(data)
+    team.base = copy.deepcopy(data)
+    return team
+
+
+def read_team(path):
     try:
         with open(path, "rb") as fh:
             data = tomllib.load(fh)
@@ -208,7 +229,9 @@ def load(path):
             raise TeamError(f"duplicate member role {role!r} in {path}")
         seen.add(role.lower())
     data["member"] = members
-    validate(data, os.path.dirname(os.path.abspath(path)), path)
+    for entry in (data["orchestrator"], *members):
+        if isinstance(entry.get("args"), str):
+            entry["args"] = [entry["args"]]  # one string is one argument
     return data
 
 
@@ -252,8 +275,6 @@ def validate_entry(team, entry, root, where):
         raise TeamError(f"{where}.repo_setup must be \"declined\" when set")
     if entry.get("memory") not in (None, *MEMORY_CHOICES):
         raise TeamError(f"{where}.memory must be one of {', '.join(MEMORY_CHOICES)}")
-    if isinstance(entry.get("args"), str):
-        entry["args"] = [entry["args"]]  # one string is one argument
     if "args" in entry:
         _check_strings(entry["args"], f"{where}.args", allow_one=False)
     for key in SKILL_FIELDS:
@@ -331,7 +352,7 @@ def dump(team):
         "",
     ]
     for key, value in team.items():
-        if key not in ("orchestrator", "member") and not isinstance(value, (dict, list)):
+        if key not in ("orchestrator", "member") and value is not None and not _is_table(value):
             lines.append(f"{key} = {_value(value)}")
     if lines[-1] != "":
         lines.append("")
@@ -341,11 +362,90 @@ def dump(team):
     return "\n".join(lines)
 
 
+def _is_table(value):
+    return isinstance(value, dict) or (isinstance(value, list) and any(isinstance(v, dict) for v in value))
+
+
+@contextlib.contextmanager
+def team_lock(path):
+    """Held only while team.toml is read and written back, never while an agent starts."""
+    folder = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)  # the folder itself: no lock file to leave
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(folder)
+
+
+def merge_fields(base, mine, disk):
+    """`disk` with the fields that changed from `base` to `mine`."""
+    out = dict(disk)
+    for key in {**base, **mine}:
+        if key not in mine:
+            if disk.get(key) == base[key]:  # changed by another command meanwhile: theirs stays
+                out.pop(key, None)
+        elif key not in base or base[key] != mine[key]:
+            out[key] = mine[key]
+    return out
+
+
+def merge_team(base, mine, disk):
+    """`disk` with this command's own changes: another command may have saved meanwhile."""
+    def top(team):
+        return {k: v for k, v in team.items() if k not in ("orchestrator", "member")}
+
+    def by_role(team):
+        return {m["role"]: m for m in team["member"]}
+
+    out = merge_fields(top(base), top(mine), top(disk))
+    out["orchestrator"] = merge_fields(base["orchestrator"], mine["orchestrator"], disk["orchestrator"])
+    was, now, saved = by_role(base), by_role(mine), by_role(disk)
+    added = [r for r in now if r not in was]
+    taken = {r.lower() for r in saved}
+    for role in added:
+        if role.lower() in taken:
+            raise TeamError(f"{role} was added to {TEAM_FILE} by another command meanwhile")
+    # A member this command fired is gone; one another command fired stays gone.
+    out["member"] = [merge_fields(was[r], now[r], m) if r in now and r in was else m
+                     for r, m in saved.items() if r in now or r not in was]
+    out["member"] += [now[r] for r in added]
+    return out
+
+
 def save(path, team):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        fh.write(dump(team))
-    os.replace(tmp, path)
+    """Write team.toml; a team that was loaded from it keeps what others saved since."""
+    with team_lock(path):
+        if getattr(team, "base", None) is not None and os.path.exists(path):
+            merged = merge_team(team.base, team, read_team(path))
+            # In place: callers hold on to the member entries of this team.
+            entries = {m["role"]: m for m in team["member"]}
+            members = []
+            for fresh in merged["member"]:
+                entry = entries.get(fresh["role"], fresh)
+                if entry is not fresh:
+                    entry.clear()
+                    entry.update(fresh)
+                members.append(entry)
+            orch = team["orchestrator"]
+            fresh_orch = dict(merged["orchestrator"])
+            orch.clear()
+            orch.update(fresh_orch)
+            team.clear()
+            team.update(merged)
+            team["orchestrator"], team["member"] = orch, members
+            team.base = copy.deepcopy(dict(team))
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.write(dump(team))
+        os.replace(tmp, path)
+
+
+def create_team(path):
+    """Write a new team.toml unless another command has just written one."""
+    with team_lock(path):
+        if not os.path.exists(path):
+            with open(path, "w") as fh:
+                fh.write(dump(new_team()))
 
 
 def new_team(kind="claude"):
@@ -378,9 +478,16 @@ class Space:
         self.by_session = {session_of(p): p for p in self.panes if session_of(p)}
 
     def entry(self, role):
-        if role == ORCHESTRATOR:
+        name = (role or "").lower()
+        if name == ORCHESTRATOR:
             return self.team["orchestrator"]
-        return next((m for m in self.team["member"] if m["role"] == role), None)
+        return next((m for m in self.team["member"] if m["role"].lower() == name), None)
+
+    def role_name(self, role):
+        """`role` spelled as in team.toml (FE for fe), or unchanged when it is not on the team."""
+        if (role or "").lower() == ORCHESTRATOR:
+            return ORCHESTRATOR
+        return (self.entry(role) or {}).get("role", role)
 
     def pane(self, role):
         """Find a role's pane by its recorded agent session, else its label."""
@@ -634,7 +741,7 @@ def resolve_space(team_file=None, create=False, read_only=False):
             raise TeamError(f"{path} does not exist; run `horchestra-team up --file {path}` to create it")
         if not os.path.isdir(os.path.dirname(os.path.abspath(path))):
             raise TeamError(f"cannot create {path}: its folder does not exist")
-        save(path, new_team())
+        create_team(path)
     elif not path:
         path = os.path.join(project_root(cwd), TEAM_FILE)
         if read_only:
@@ -646,7 +753,7 @@ def resolve_space(team_file=None, create=False, read_only=False):
             raise TeamError(f"not creating {path}: {os.path.dirname(path)} is your home folder or /, "
                             "not a project. cd into the project folder first, or pass "
                             f"`--file {path}` if you really want a team there")
-        save(path, new_team())
+        create_team(path)
     path = os.path.abspath(path)
     if create:
         # Only up/init/adopt (and reopen) put a team on the restart list, so
@@ -1208,7 +1315,10 @@ def spawn_member(space, team, member, task=None):
     # Herdr can report an agent ready while it still draws or just left a
     # startup question; text sent then is lost, or typed and never submitted.
     wait_until_drawn(pane_id)
-    if not deliver(pane_id, brief):
+    delivered = deliver(pane_id, brief)
+    if delivered == "queued":
+        print(f"note: {role}'s first task goes in by itself once the draft or dialog in pane {pane_id} is gone")
+    elif not delivered:
         print(f"note: {role} may not have its first task; look at pane {pane_id}. If the task is typed there "
               "unsent, press Enter (the human can); if it is missing, send it with `horchestra-team message`")
     pane = wait_for_session(space, pane_id)
@@ -1758,31 +1868,33 @@ def deliver(target, text, log=print, attempts=4):
 
     A resumed TUI can report idle before its input box is ready and drop the
     text, so wait for a turn to start and retry when Herdr reports a stall.
+    Returns "sent", "queued" (a draft or dialog is in the way; it goes in once
+    that is gone) or "" when it did not arrive.
     """
     time.sleep(5)
     for _ in range(attempts):
-        if outbox.dialog_open(target):
+        if outbox.pending(target) or outbox.input_taken(target):
             outbox.enqueue(target, text)
             outbox.start_courier(target)
-            log(f"{target} shows a dialog; the message goes in once it is closed")
-            return False
+            log(f"{target} holds a draft or shows a dialog; the message goes in once that is gone")
+            return "queued"
         try:
             hc.call("agent", "prompt", target, text, "--wait", "--timeout", "20000", timeout=90)
-            return True
+            return "sent"
         except hc.HerdrError as exc:
             if exc.code == "timeout":
-                return True  # the turn started and is still running
+                return "sent"  # the turn started and is still running
             if exc.code != "agent_prompt_stalled":
                 log(f"could not message {target}: {exc}")
-                return False
+                return ""
             if left_unsent(target, text):
                 # Sending again would add to what is already typed there.
                 if submit_unsent(target, text):
-                    return True
+                    return "sent"
                 break
             time.sleep(10)
     log(f"could not message {target}: it never started a turn")
-    return False
+    return ""
 
 
 def respawn_settled(space, role, log=print, wait=5.0):
@@ -2173,7 +2285,7 @@ def cmd_roles(args):
 
 def cmd_respawn(args):
     space, me = resolve_space(args.file)
-    roles_wanted = [m["role"] for m in space.team["member"]] if args.all else [args.role]
+    roles_wanted = [m["role"] for m in space.team["member"]] if args.all else [args.role and space.role_name(args.role)]
     if not roles_wanted or roles_wanted == [None]:
         raise TeamError("give a role, or --all")
     targets = {(space.pane(r) or {}).get("pane_id") for r in roles_wanted}
@@ -2210,7 +2322,7 @@ def session_on_disk(kind, session):
         pattern = os.path.join(glob.escape(roles.claude_config_dir()), "projects", "*", f"{glob.escape(session)}.jsonl")
         return bool(glob.glob(pattern))
     if kind == "codex":
-        pattern = os.path.expanduser(f"~/.codex/sessions/**/*{session}*.jsonl")
+        pattern = os.path.join(glob.escape(activity.codex_home()), "sessions", "**", f"*{glob.escape(session)}*.jsonl")
         return bool(glob.glob(pattern, recursive=True))
     if kind == "agy":
         return os.path.isfile(os.path.join(AGY_CONVERSATIONS, f"{os.path.basename(session)}.db"))
@@ -2788,8 +2900,10 @@ def cmd_hire(args):
     team = space.team
     if any(m["role"].lower() == args.role.lower() for m in team["member"]):
         raise TeamError(f"{args.role} is already on the team (fire it first, or edit team.toml + sync)")
+    cycle = active_cycle(space) if cycles_on(team) else None
+    exploration = None
     if getattr(args, "explore", None) is not None:
-        open_exploration(space, args.explore)  # fail before team.toml changes
+        exploration = explore_for_task(space, args.role, args.explore, cycle)  # fail before team.toml changes
     member = {"role": args.role, "kind": args.kind or team.get("default_kind", "claude"), "task": args.task}
     from_factory = getattr(args, "from_factory", None)
     card = {}
@@ -2848,20 +2962,18 @@ def cmd_hire(args):
             check(space.root, args.role)
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
+    set_integration = bool(member.get("worktree")) and not team.get("integration_branch")
     if member.get("worktree"):
-        if not team.get("integration_branch"):
+        if set_integration:
             if not worktree.current_branch(space.root):
                 raise TeamError("the project is not on a branch; run `horchestra-team integration <branch>`")
             team["integration_branch"] = worktree.current_branch(space.root)
         member_cwd(space, member)  # create it now, so a git problem fails before team.toml changes
-    before = dump(team)
     existing = (space.pane(args.role) or {}).get("pane_id")
     team["member"].append(member)
     save(space.team_file, team)
-    cycle = active_cycle(space) if cycles_on(team) else None
-    if getattr(args, "explore", None) is not None:
-        task = tasks.add(space.root, args.role, args.task,
-                         **explore_task_extra(space, explore_for_task(space, args.role, args.explore, cycle)))
+    if exploration is not None:
+        task = tasks.add(space.root, args.role, args.task, **explore_task_extra(space, exploration))
         explore_note_task(space, task["explore"], task)
     else:
         task = tasks.add(space.root, args.role, args.task)
@@ -2876,10 +2988,10 @@ def cmd_hire(args):
         if kept is None:
             # Nothing was created: undo the team.toml change and the task.
             tasks.close(space.root, task["id"], "cancelled", "hire failed")
-            tmp = space.team_file + ".tmp"
-            with open(tmp, "w") as fh:
-                fh.write(before)
-            os.replace(tmp, space.team_file)
+            team["member"] = [m for m in team["member"] if m["role"] != args.role]
+            if set_integration:
+                team.pop("integration_branch", None)
+            save(space.team_file, team)
             raise
         raise TeamError(
             f"{args.role} stays on the team (pane {kept}) but did not finish starting: {exc}. "
@@ -3118,16 +3230,31 @@ def freeze_plan(space, state):
     return tag
 
 
-def cycle_transition(space, me, number, route=None):
-    """Move the cycle to its next phase (gate checked); `route` records the human's approval.
+def cycle_transition(space, me, checked, route=None):
+    """Move the cycle to its next phase; `route` records the human's approval.
 
-    Leaving plan tags the committed plan first, so a plan that is not
+    `checked` is the cycle as the caller checked its gate: when it has moved
+    or stopped meeting the gate since, nothing changes.
+
+    Leaving plan tags the committed plan first, under the same lock, so a plan that is not
     committed records neither the approval nor the move.
     """
-    state = cycles.load(space.root, number)
-    tag = freeze_plan(space, state) if state["phase"] == "plan" else None
-    current = team_sessions(space, state["started"])
+    number, phase = checked["id"], checked["phase"]
+
+    def refuse_if_changed(state):
+        if state["phase"] != phase:
+            raise CycleMoved(f"cycle {number:03d} already moved to {state['phase']}")
+        if state["subtasks"] != checked["subtasks"]:
+            raise CycleMoved(f"the subtasks of cycle {number:03d} changed meanwhile; look at them and try again")
+        team_now = [m["role"] for m in load(space.team_file)["member"]]
+        todo = cycles.missing(space.root, state, team_now)
+        if todo:
+            raise CycleMoved(f"cycle {number:03d} cannot leave {phase} any more: " + "; ".join(todo))
+
+    current = team_sessions(space, checked["started"])
     with cycles.editing(space.root, number) as state:
+        refuse_if_changed(state)
+        tag = freeze_plan(space, state) if phase == "plan" else None
         cycles.note_sessions(state, current)
         if route:
             state["approvals"].append({"phase": state["phase"], "at": cycles.stamp(), "route": route})
@@ -3138,7 +3265,11 @@ def cycle_transition(space, me, number, route=None):
     hold_transcripts(space, state)  # safe from Claude's own cleanup until a retro has read them
     print(f"cycle {number:03d}: now in {state['phase']}" + (f" (plan frozen at {tag})" if tag else ""))
     if state["phase"] == "closed":
-        recorded = record_track(space, state)
+        try:
+            recorded = record_track(space, state)
+        except factory.FactoryError as exc:
+            recorded = []
+            print(f"note: the factory's track record was not updated: {exc}")
         if recorded:
             print(f"track record updated in the factory for: {', '.join(recorded)}")
         close_explored(space, state)
@@ -3208,11 +3339,11 @@ def member_folder(space, member):
 def agy_conversation(space, member, since):
     """The conversation Antigravity last used in this member's folder for a Horchestra message.
 
-    None when another Antigravity member shares the folder: the history does
+    None when another Antigravity agent shares the folder: the history does
     not say which of them it was. `since` is a UTC stamp like a cycle's start.
     """
     folder = member_folder(space, member)
-    sharing = [m for m in space.team["member"]
+    sharing = [m for m in (space.team["orchestrator"], *space.team["member"])
                if (m.get("kind") or space.team.get("default_kind")) == "agy" and member_folder(space, m) == folder]
     if len(sharing) > 1:
         return None
@@ -3493,7 +3624,10 @@ def auto_advance(space, me, state):
     """Leave implement or verify on its own once the gate is met and needs no human."""
     if not cycles.auto_next(state) or cycles.missing(space.root, state, member_roles(space)):
         return False
-    cycle_transition(space, me, state["id"])
+    try:
+        cycle_transition(space, me, state)
+    except CycleMoved:
+        return False  # another command moved it first
     return True
 
 
@@ -3833,7 +3967,7 @@ def approve_gate(space, me, state, route):
                                      f"{state['id']:03d}; change the subtasks with --amendment {pending['n']}.")
         return
     gate = check_gate(space, state)
-    cycle_transition(space, me, state["id"], route=route)
+    cycle_transition(space, me, state, route=route)
     print(f"approved {gate}")
 
 
@@ -4019,7 +4153,7 @@ def _cycle(args):
         if cycles.human_gate(state):
             raise TeamError(f"leaving {state['phase']} needs the human to approve "
                             f"{cycles.human_gate(state)}: {APPROVE_HOW}")
-        cycle_transition(space, me, state["id"])
+        cycle_transition(space, me, state)
     elif action == "sessions":
         state = active_cycle(space) or cycles.latest(space.root)
         if state is None:
@@ -4204,13 +4338,16 @@ def cmd_assign(args):
     if extra.get("explore"):
         explore_note_task(space, extra["explore"], task)
     elif extra:
-        cycle_edit(space, lambda st: cycles.assigned(st, extra["subtask"], task["id"]))
+        _, status_before = cycle_edit(space, lambda st: cycles.assigned(st, extra["subtask"], task["id"]))
     elif cycle is not None:
         cycle_edit(space, lambda st: st["adhoc"].append({"task": task["id"], "role": role, "text": text}))
     try:
         sent = prompt(target["pane_id"], task_prompt(task))
     except hc.HerdrError as exc:
         tasks.close(space.root, task["id"], "cancelled", f"not delivered: {exc}")
+        if extra.get("subtask"):
+            with contextlib.suppress(cycles.CycleError), cycles.editing(space.root, extra["cycle"]) as st:
+                cycles.unassigned(st, extra["subtask"], task["id"], status_before)
         raise TeamError(f"could not send task #{task['id']} to {role} (cancelled it): {exc}") from exc
     if me.get("pane_id"):
         try:
@@ -4303,6 +4440,9 @@ def cmd_cancel(args):
     if task["state"] not in tasks.ACTIVE:
         raise TeamError(f"task #{args.id} is already {task['state']}")
     tasks.close(space.root, args.id, "cancelled", " ".join(args.reason))
+    if task.get("subtask"):
+        with contextlib.suppress(cycles.CycleError), cycles.editing(space.root, task["cycle"]) as st:
+            cycles.cancelled(st, task["subtask"], task["id"])
     print(f"task #{args.id} cancelled")
 
 
@@ -4792,7 +4932,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         args.func(args)
-    except (TeamError, roles.RoleError, tasks.TaskError, hc.HerdrError) as exc:
+    except (TeamError, roles.RoleError, tasks.TaskError, hc.HerdrError, cycles.CycleError, explore.ExploreError,
+            retros.RetroError, factory.FactoryError, worktree.WorktreeError) as exc:
         print(f"horchestra-team: {exc}", file=sys.stderr)
         return 1
     return 0

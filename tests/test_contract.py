@@ -963,11 +963,11 @@ class ErrorBranchTest(FixtureTestCase):
         team.start_agent("docs-site-backend", "claude", "wV:p1", [])
         self.assertEqual(len([c for c in self.herdr.calls if c[:2] == ["agent", "start"]]), 2)
 
-    def test_a_message_waits_while_a_dialog_is_open(self):
-        with mock.patch.object(team.outbox, "dialog_open", return_value=True), \
+    def test_a_restart_note_waits_for_a_draft_or_dialog(self):
+        with mock.patch.object(team.outbox, "input_taken", return_value=True), \
                 mock.patch.object(team.outbox, "start_courier") as courier, \
                 mock.patch.object(team.outbox, "enqueue") as queued:
-            self.assertFalse(team.deliver(ORCH_PANE, "hello", log=lambda _m: None))
+            self.assertEqual(team.deliver(ORCH_PANE, "hello", log=lambda _m: None), "queued")
         queued.assert_called_once_with(ORCH_PANE, "hello")
         courier.assert_called_once_with(ORCH_PANE)
         self.assertFalse([c for c in self.herdr.calls if c[:2] == ["agent", "prompt"]])
@@ -997,11 +997,11 @@ class ErrorBranchTest(FixtureTestCase):
             return team.deliver(ORCH_PANE, text, log=lambda _m: None), keys
 
     def test_our_own_unsent_text_is_submitted(self):
-        self.assertEqual(self.stalled("❯ Start. these are the last\n  words of the whole brief"), (True, [("enter",)]))
+        self.assertEqual(self.stalled("❯ Start. these are the last\n  words of the whole brief"), ("sent", [("enter",)]))
 
     def test_a_submitted_text_that_starts_nothing_is_not_called_delivered(self):
         self.assertEqual(self.stalled("❯ these are the last words of the whole brief", after="idle"),
-                         (False, [("enter",)]))
+                         ("", [("enter",)]))
 
     def test_enter_is_never_pressed_on_the_humans_draft_or_a_dialog(self):
         for screen in ("❯ half a thought of mine", "❯ these are the last words of the whole brief and more",
@@ -1009,7 +1009,7 @@ class ErrorBranchTest(FixtureTestCase):
                        "  Enter to confirm · Esc to cancel\n" + "─" * 40 + "\n❯ Start. these are the last words of the "
                        "whole brief\n" + "─" * 40):
             with self.subTest(screen=screen):
-                self.assertEqual(self.stalled(screen), (False, []))
+                self.assertEqual(self.stalled(screen), ("", []))
 
     def test_blocked_agent_is_not_messaged(self):
         self.herdr.errors[("agent", "prompt")] = ["agent_blocked"]

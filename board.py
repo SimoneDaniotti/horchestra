@@ -5,8 +5,10 @@ of the team whose orchestrator runs in this space, and returns lines the
 agent map draws under the agents. Nothing here writes state.
 """
 
+import calendar
 import os
 import time
+import tomllib
 
 import cycles
 import explore
@@ -38,11 +40,17 @@ def find_root(panes):
     return None
 
 
+def member_roles(team_file):
+    with open(team_file, "rb") as fh:
+        return [m["role"] for m in tomllib.load(fh).get("member", []) if isinstance(m, dict) and m.get("role")]
+
+
 class Board:
     def __init__(self):
         self.root = None
         self.cycle = None
         self.tasks = []
+        self.members = []
         self.retro = ""
         self.explorations = []
         self.error = ""
@@ -54,6 +62,7 @@ class Board:
         try:
             self.cycle = cycles.active(self.root) or cycles.latest(self.root)
             self.tasks = tasks.load(self.root)["tasks"]
+            self.members = member_roles(self.team_file)
             self.retro = retro_text(self.root)
             self.explorations = explore.open_ones(self.root)
             self.error = ""
@@ -92,7 +101,7 @@ class Board:
         amendment = cycles.pending_amendment(state)
         if amendment:  # the frozen plan's phases have no gate of their own, but this one is the human's
             return f"ready for you to approve amendment A{amendment['n']}: {amendment['text']}", True
-        todo = cycles.missing(self.root, state, sorted({s["owner"] for s in state["subtasks"]}))
+        todo = cycles.missing(self.root, state, self.members)
         human = cycles.human_gate(state)
         if todo:
             return "needs: " + "; ".join(todo), False
@@ -181,7 +190,7 @@ def retro_text(root, now=None):
 
 def age(stamp, now=None):
     try:
-        then = time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+        then = calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
     except (TypeError, ValueError):
         return ""
     minutes = max(0, int(((time.time() if now is None else now) - then) // 60))

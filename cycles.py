@@ -11,6 +11,7 @@ Pure state and files: no Herdr, no messaging. team.py runs the commands,
 checks who may call them, and tells the agents.
 """
 
+import calendar
 import contextlib
 import fcntl
 import fnmatch
@@ -368,7 +369,7 @@ def write_sessions(root, state):
 
 
 def _when(text):
-    return time.mktime(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
 
 
 def process_cost(state, now=None):
@@ -676,9 +677,28 @@ def ready_to_assign(state, n, role):
 
 
 def assigned(state, n, task_id):
+    """Mark it assigned; returns its status before, for `unassigned`."""
     s = subtask(state, n)
-    s["status"] = "assigned"
+    before, s["status"] = s["status"], "assigned"
     s.setdefault("tasks", []).append(task_id)
+    return before
+
+
+def unassigned(state, n, task_id, status):
+    """Undo `assigned` when the task never reached its owner, unless it was assigned again since."""
+    s = subtask(state, n)
+    latest = (s.get("tasks") or [None])[-1] == task_id
+    s["tasks"] = [t for t in s.get("tasks") or [] if t != task_id]
+    if latest and s["status"] == "assigned":
+        s["status"] = status
+
+
+def cancelled(state, n, task_id):
+    """Its task was cancelled: the subtask can be assigned again (the task stays listed)."""
+    s = subtask(state, n)
+    if s["status"] == "assigned" and (s.get("tasks") or [None])[-1] == task_id:
+        again = any(v["n"] == n and v["text"].startswith("REOPENED") for v in state["verification"])
+        s["status"] = "reopened" if again else "agreed"
 
 
 def finished(state, n, evidence):
