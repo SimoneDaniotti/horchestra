@@ -47,6 +47,13 @@
   answers are recorded with `cycle review` before the human approves.
 - `prove-checks`, a skill for verifier members: break the work on purpose and
   report the acceptance checks that do not notice.
+- Explore is a mode beside the cycle with its own block on the map (`x`). It
+  ends in `explore handoff` (`explore resume` undoes it), which a cycle needs
+  before `--from-explore`; closing that cycle closes the exploration. A member
+  with exploration work gets no cycle subtask.
+- Simple code: members get `simple-code` (named in every cycle and ad hoc
+  task) and verifiers `read-through`, which reports code that is hard to
+  understand. Orchestrators get `find-skills`: search and propose only.
 - `horchestra-team handover`: at half context the orchestrator's conversation
   is cleared and a fresh one continues from plan.md.
 - A calmer map: agents and cycle only. Cards show name and status (a second

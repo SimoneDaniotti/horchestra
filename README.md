@@ -126,8 +126,9 @@ running the old.
 | `t` | show or hide the activity plot |
 | `o` | show the task list and move in it (`Esc` or `o` hides it) |
 | `c` | move between the cycle's phases, `Enter` for subtasks (`Esc` back); with `i`, the details box shows the selected one |
+| `x` | move between the explorations, `Enter` reads the selected one (`Esc` back) |
 | `y` `y` | approve the cycle's gate when it waits for you (press twice) |
-| `b` | show or hide the cycle (and tasks) section |
+| `b` | show or hide the cycle, explore (and tasks) sections |
 | `f` | open the file viewer on the selected subtask, task or agent |
 | `[` `]` | activity plot: shorter / longer window (10m · 30m · 1h · 3h · 12h) |
 | `z` | zoom into the selected agent's session with [zoetrope](https://github.com/furkankly/zoetrope) |
@@ -157,8 +158,10 @@ running the old.
   amendment waits for you, a red line says so and `y y` approves. So does
   Herdr's *Approve this space's cycle gate* action from any pane. Double-click
   a phase to read its part of plan.md: Goal and Decisions (align), Subtasks
-  (plan, implement), Verification log (verify). A due retro and open
-  explorations take one line each.
+  (plan, implement), Verification log (verify). A due retro takes one line.
+- **EXPLORE**, under the cycle, has one box per open exploration: `◉` exploring
+  (who is on it, how many findings), `→` handed off and waiting for a cycle, `●`
+  being checked in a cycle. Double-click one to read its findings or handoff.
 - Everything else is hidden until you ask: the task list (`o`), the details
   box (`i`) and the activity plot (`t`). A member with a blocked task is
   marked red on its card, so you don't need the list open to notice.
@@ -527,9 +530,10 @@ where each one is. `retro close` deletes the copies, and `retro close
 --keep-transcripts` keeps them.
 
 **Proving the checks.** A member named `verifier` (or hired with `--verifier`)
-also gets Horchestra's own `prove-checks` skill: in its own checkout it breaks
+also gets Horchestra's own `prove-checks` skill. In its own checkout it breaks
 each subtask's work on purpose and reports every acceptance check that still
-passes. It never fixes anything.
+passes. Before that, its `read-through` skill reads each diff as a newcomer and
+reports where the code is hard to understand. It never fixes anything.
 
 **Handover.** In implement and verify, when the orchestrator's context is half
 full, Horchestra tells it once to run `horchestra-team handover "<done; next>"`.
@@ -576,8 +580,10 @@ cycle tasks ask them to commit the failing test before the code.
 
 ### Explore: ideas outside the cycle
 
-Sometimes you want to look around before deciding anything. An exploration
-runs beside the cycle and decides nothing:
+The orchestrator runs the team in two modes: a cycle makes things final, an
+exploration looks around first. An exploration is not a phase of the cycle. It
+runs beside it, has its own EXPLORE block on the map, and decides nothing. Each
+member is in one mode at a time:
 
 ```sh
 horchestra-team explore start "cheaper labels"     # you or the orchestrator
@@ -585,15 +591,22 @@ horchestra-team hire scout --explore 1 --task "sample 100 labels"
 horchestra-team assign econ --explore 1 "time the API"   # refused while econ owns open cycle work
 horchestra-team explore finding 1 "half the labels repeat" --evidence "scratch/dups.py: 51%"
 horchestra-team explore drop 1 --finding 2 "it was the test key"
-horchestra-team explore close 1
+horchestra-team explore handoff 1     # done exploring: what we found now needs a cycle
+horchestra-team explore resume 1      # or go on exploring (then hand off again)
+horchestra-team explore close 1       # or end it with nothing to hand off
 ```
 
 It writes `docs/explore/<NNN>-<slug>/findings.md`: a Question and Notes
 you or the orchestrator fill in, and the findings, each one marked
 unconfirmed. Code goes in the `scratch/` folder next to it, which is
 committed for reference and never imported. Members record their own
-findings, and the orchestrator hears about each one. The map shows open
-explorations in one line.
+findings, and the orchestrator hears about each one.
+
+It ends in a **handoff**: a section of findings.md that says what was found and
+how sure it is, what a cycle must check, and what not to trust. `explore
+handoff` refuses while that section or the Question is empty, a finding has no
+evidence, or a task is open. A handoff is documentation: nothing in it is final
+until a cycle has checked it.
 
 A finding becomes part of the project only through a cycle:
 
@@ -601,8 +614,8 @@ A finding becomes part of the project only through a cycle:
 horchestra-team cycle start "dedup labels" --from-explore 1 [--findings 1,3]
 ```
 
-That cycle is always full. Its plan.md lists the claims (by default, every
-finding not dropped). The alignment has to say in Decisions, by number,
+That cycle is always full, and needs the handoff first. Its plan.md points to
+the handoff and lists the claims (by default, every finding not dropped). The alignment has to say in Decisions, by number,
 what the cycle does with each one: an acceptance check that confirms it,
 or out of scope and why. Align can't close until every claim is named.
 You approve the alignment and accept the results.
@@ -713,9 +726,16 @@ copy in `skills-kit/`, split by job:
 
 | Who | Skills |
 |---|---|
-| Orchestrator, on its own | `grilling`, `writing-for-agents`, `code-review`, `domain-modeling`, `pr` |
+| Orchestrator, on its own | `grilling`, `writing-for-agents`, `code-review`, `domain-modeling`, `pr`, `find-skills` (Horchestra's own) |
 | Orchestrator, you type them | `/grill-with-docs`, `/to-spec`, `/to-tickets`, `/retro`, `/wayfinder`, `/setup-matt-pocock-skills` |
-| Members | `tdd`, `diagnosing-bugs`, `prototype`, `research`, `codebase-design`, `/teach` (you type it, in a tutor's pane) |
+| Members | `tdd`, `diagnosing-bugs`, `prototype`, `research`, `codebase-design`, `simple-code` (Horchestra's own), `/teach` (you type it, in a tutor's pane) |
+| Verifiers, as well | `read-through`, `prove-checks` (Horchestra's own) |
+
+`simple-code` is named in every cycle and ad hoc task: code a person
+understands on the first read, and nothing the task did not ask for.
+`find-skills` searches public skills, reads their source and proposes at most
+one; it never runs an installer, and you approve each skill before its files
+are copied into one role's folder.
 
 `implement-spec` and `chief-of-staff` are left out: they run tickets as
 hidden subagents, which the team does with visible members.
