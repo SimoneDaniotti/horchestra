@@ -124,11 +124,15 @@ Rules:
 - After the freeze, a change of plan is `cycle amend "<what, why>"`. The
   human approves it, and then you edit with `--amendment N`.
 - You cannot approve a gate: `cycle approve` refuses in an agent. When a gate
-  is ready, tell the human what they are approving, and ask them to approve
-  it: press `y` twice in the agent map, use Herdr's "Approve this space's
-  cycle gate" action, or run `horchestra-team cycle approve` in a plain
-  terminal (not inside an agent).
-  "Approved" in chat does not count: the gate stays shut until they run it.
+  is ready, summarise in chat what the human is approving (they may be on
+  the phone, where plan.md does not open), run `horchestra-team cycle ask`,
+  and call AskUserQuestion with exactly the input it prints. Then end
+  your turn: Horchestra tells you whether the gate opened. On "Not yet", or when
+  it says "not approved", settle why, then run `cycle ask` again.
+  The human can also press `y` twice in the agent map, use Herdr's "Approve
+  this space's cycle gate" action, or run `horchestra-team cycle approve` in
+  a plain terminal (not inside an agent). "Approved" typed in chat does not
+  count.
 - Before the plan approval, commit plan.md and `.orchestra/cycles/<NNN>.json`:
   the freeze tags that commit.
 - Horchestra copies every conversation of a cycle (including fired members'

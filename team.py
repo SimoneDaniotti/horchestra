@@ -30,6 +30,7 @@ import cycles  # noqa: E402
 import explore  # noqa: E402
 import retros  # noqa: E402
 import factory  # noqa: E402
+import gate_question  # noqa: E402
 import kit  # noqa: E402
 import outbox  # noqa: E402
 import roles  # noqa: E402
@@ -65,6 +66,9 @@ INVENTORY_NOTE = (
 )
 # Members' PreToolUse hook blocking git push, reset --hard and the like.
 GUARD_COMMAND = "python3 " + shlex.quote(os.path.join(PLUGIN_ROOT, "guard.py"))
+ANSWER_WAIT = 30.0  # seconds for Claude Code to write an answer to the transcript
+# The orchestrator's PostToolUse hook recording a gate the human approved in a question.
+GATE_COMMAND = shlex.quote(os.path.join(PLUGIN_ROOT, "bin", "horchestra-team")) + " cycle approve --via-question"
 WRITES_GUARD = os.path.join(PLUGIN_ROOT, "writes_guard.py")
 # Flow prompts: when the orchestrator offers the human a type-only skill.
 SETUP_DOC = os.path.join("docs", "agents", "issue-tracker.md")  # /setup-matt-pocock-skills writes it
@@ -1041,10 +1045,12 @@ def refresh_kit(team, log=print):
 
 
 def orchestrator_settings(space, team):
-    """--settings args for the orchestrator: the inventory hook, plus claude-mem on or off."""
+    """--settings args for the orchestrator: the inventory and gate question hooks, plus claude-mem on or off."""
     settings = {"promptSuggestionEnabled": False,  # never send a guessed prompt as the human's
                 "hooks": {"SessionStart": [{"matcher": INVENTORY_SOURCES, "hooks": [
-                    {"type": "command", "command": f"printf '%s\\n' '{INVENTORY_NOTE}'"}]}]}}
+                    {"type": "command", "command": f"printf '%s\\n' '{INVENTORY_NOTE}'"}]}],
+                          "PostToolUse": [{"matcher": gate_question.TOOL, "hooks": [
+                    {"type": "command", "command": GATE_COMMAND, "timeout": 60}]}]}}
     plugins = memory_plugins(team["orchestrator"].get("memory") == "on")
     if plugins:
         settings["enabledPlugins"] = plugins
@@ -2446,27 +2452,27 @@ def cmd_view(args):
             "--env", f"HERDR_FILE_VIEWER_ROOT={os.path.abspath(root)}"]
     if target:
         argv += ["--env", f"HERDR_FILE_VIEWER_OPEN={target}"]
+    heading = getattr(args, "heading", None)
+    if heading:
+        if not target:
+            raise TeamError("--heading goes with a Markdown file")
+        argv += ["--env", f"HERDR_FILE_VIEWER_HEADING={heading}"]
     try:
         hc.call(*argv, timeout=15)
     except hc.HerdrError as exc:
         built = os.access(os.path.join(os.path.dirname(os.path.realpath(__file__)), "viewer", "target",
                                        "release", "herdr-file-viewer"), os.X_OK)
         raise TeamError(f"could not open the file viewer ({exc})" + (
-    heading = getattr(args, "heading", None)
-    if heading:
-        if not target:
-            raise TeamError("--heading goes with a Markdown file")
-        argv += ["--env", f"HERDR_FILE_VIEWER_HEADING={heading}"]
             "" if built else "; it is not built yet: run `sh viewer/build.sh` in Horchestra's folder")) from exc
+    if heading:
+        print(f"opened {label} at {heading}; v shows its changes")
+        return
     print(f"opened the file viewer on {label}: changed files show as diffs. Keys: v whole file with the "
           "changes inline, D side-by-side, c changed files only, ]/[ next/previous change, b baseline "
           "branch/HEAD, a mark lines to send back")
 
 
 def cmd_merge(args):
-    if heading:
-        print(f"opened {label} at {heading}; v shows its changes")
-        return
     """Merge a worktree member's branch into the integration branch."""
     space, _ = resolve_space(args.file)
     role = next((m["role"] for m in space.team["member"] if m["role"].lower() == args.role.lower()), None)
@@ -2781,9 +2787,10 @@ LIGHT_PLAN_GUIDE = ("This is a light cycle: align and plan are one conversation.
                     "ROLE --deliverable \"...\" --check \"...\" --check-cmd \"...\"` (not GitHub issues), "
                     "fill Team, and `cycle propose`. When all agree, commit plan.md and the cycle's JSON "
                     "and ask the human to approve the plan: their only approval in a light cycle.")
-APPROVE_HOW = ("the human presses y twice in the agent map's cycle section, uses Herdr's \"Approve this "
+APPROVE_HOW = ("ask with the question `horchestra-team cycle ask` gives (the human can tap it in the Claude "
+               "app), or the human presses y twice in the agent map's cycle section, uses Herdr's \"Approve this "
                "space's cycle gate\" action, or runs `horchestra-team cycle approve` in a plain terminal; "
-               "a reply in chat does not count")
+               "a typed reply in chat does not count")
 
 
 def cycles_on(team):
@@ -3493,7 +3500,106 @@ def print_sessions(space, state):
         print(f"{'':<22}{where}")
 
 
+def approve_gate(space, me, state, route):
+    """Record the human's approval of the pending amendment or the current gate."""
+    pending = cycles.pending_amendment(state)
+    if pending:
+        def ok_amend(st):
+            cycles.pending_amendment(st)["approved"] = cycles.stamp()
+            cycles.log(st, f"amendment A{pending['n']} approved via {route}")
+        cycle_edit(space, ok_amend)
+        print(f"amendment A{pending['n']} approved; change the subtasks with --amendment {pending['n']}")
+        tell_orchestrator(space, me, f"[horchestra] the human approved amendment A{pending['n']} of cycle "
+                                     f"{state['id']:03d}; change the subtasks with --amendment {pending['n']}.")
+        return
+    gate = check_gate(space, state)
+    cycle_transition(space, me, state["id"], route=route)
+    print(f"approved {gate}")
+
+
+def check_gate(space, state):
+    """What the human approves now; raises when there is nothing, or it is not ready."""
+    gate = cycles.human_gate(state)
+    if not gate:
+        raise TeamError(f"nothing to approve: the {state['phase']} phase of this "
+                        f"{cycles.size(state)} cycle has no human gate")
+    todo = cycles.missing(space.root, state, member_roles(space))
+    if todo:
+        raise TeamError(f"not ready to approve {gate}: " + "; ".join(todo))
+    return gate
+
+
+def ask_gate(space):
+    """Print the question that lets the human approve by answering it."""
+    if space.team["orchestrator"].get("kind", "claude") != "claude":
+        raise TeamError("only a Claude orchestrator can ask for an approval: use the map or Herdr's action")
+    state = active_cycle(space)
+    if state is None:
+        raise TeamError("no open cycle")
+    if not cycles.pending_amendment(state):
+        check_gate(space, state)
+    print("Summarise in chat what the human approves (goal, decisions, subtasks, or the results): on the phone "
+          f"they cannot open plan.md. Then call {gate_question.TOOL} with exactly this input, nothing added:\n"
+          + json.dumps(gate_question.tool_input(gate_question.question(space.root, state)),
+                       indent=2, ensure_ascii=False))
+
+
+def start_answer_worker(tool_use_id, file):
+    import subprocess
+    argv = [os.path.join(PLUGIN_ROOT, "bin", "horchestra-team")] + (["--file", file] if file else [])
+    subprocess.Popen([sys.executable] + argv + ["cycle", "approve", "--answered", tool_use_id],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def gate_hook(stdin, args):
+    """PostToolUse hook: the human answered a question; when it is a gate's, have the answer recorded."""
+    try:
+        payload = json.load(stdin)
+        text = gate_question.gate_text(payload["tool_input"])
+        call = str(payload["tool_use_id"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return
+    if not text:
+        return  # some other question
+    start_answer_worker(call, args.file)
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
+          "[horchestra] The answer is being checked. End your turn: Horchestra tells you whether the gate opened."}}))
+
+
+def approve_answered(space, call):
+    """Approve from the orchestrator's transcript: the recorded answer to question `call`."""
+    orch = space.pane(ORCHESTRATOR) or {}
+    session = str((orch.get("agent_session") or {}).get("value") or "")
+    try:
+        deadline, answer = time.monotonic() + ANSWER_WAIT, None
+        while answer is None:
+            path = activity.locate("claude", session)
+            answer = gate_question.recorded_answer(path, call) if path else None
+            if answer is None:
+                if time.monotonic() > deadline:
+                    raise TeamError("the answer is not in the orchestrator's transcript")
+                time.sleep(0.2)
+        text, picked = answer
+        if picked != gate_question.APPROVE:
+            raise TeamError("the human did not pick Approve; ask what should change")
+        state = active_cycle(space)
+        if state is None:
+            raise TeamError("no open cycle")
+        if text != gate_question.question(space.root, state):
+            raise TeamError("the cycle changed since the question was written; run "
+                            "`horchestra-team cycle ask` and ask again")
+        # No pane of its own: what follows is sent to the orchestrator.
+        approve_gate(space, {}, state, "question")
+    except (TeamError, gate_question.GateQuestionError, cycles.CycleError) as exc:
+        if orch.get("agent"):
+            prompt(orch["pane_id"], f"[horchestra] gate still shut: {exc}.")
+        raise TeamError(f"not approved: {exc}") from exc
+
+
 def cmd_cycle(args):
+    if getattr(args, "via_question", False):
+        return gate_hook(sys.stdin, args)
     if getattr(args, "via_key", False) and os.environ.get("HERDR_PLUGIN_ID"):
         # Herdr's approve key has no terminal: report as a notification.
         import contextlib
@@ -3580,6 +3686,8 @@ def _cycle(args):
         if state["phase"] != "closed":
             state = record_cycle_sessions(space) or state
         print_sessions(space, state)
+    elif action == "approve" and args.answered:
+        approve_answered(space, args.answered)
     elif action == "approve":
         via_key = getattr(args, "via_key", False)
         if via_key and not os.environ.get("HERDR_PLUGIN_ID"):
@@ -3591,27 +3699,10 @@ def _cycle(args):
         state = active_cycle(space)
         if state is None:
             raise TeamError("no open cycle")
-        route = os.environ.get("HORCHESTRA_APPROVE_ROUTE", "terminal")
-        pending = cycles.pending_amendment(state)
-        if pending:
-            def ok_amend(st):
-                cycles.pending_amendment(st)["approved"] = cycles.stamp()
-                cycles.log(st, f"amendment A{pending['n']} approved via {route}")
-            cycle_edit(space, ok_amend)
-            print(f"amendment A{pending['n']} approved")
-            tell_orchestrator(space, me, f"[horchestra] the human approved amendment A{pending['n']} of cycle "
-                                         f"{state['id']:03d}; change the subtasks with --amendment {pending['n']}.")
-            return
-        if not cycles.human_gate(state):
-            raise TeamError(f"nothing to approve: the {state['phase']} phase of this "
-                            f"{cycles.size(state)} cycle has no human gate")
-        gate = cycles.human_gate(state)
-        todo = cycles.missing(space.root, state, member_roles(space))
-        if todo:
-            raise TeamError(f"not ready to approve {gate}: " + "; ".join(todo))
-
-        cycle_transition(space, me, state["id"], route=route)
-        print(f"approved {gate}")
+        approve_gate(space, me, state, os.environ.get("HORCHESTRA_APPROVE_ROUTE", "terminal"))
+    elif action == "ask":
+        refuse_members(space, me, "asking for an approval")
+        ask_gate(space)
     elif action == "subtask":
         refuse_members(space, me, "editing subtasks")
         if args.owner and args.owner not in member_roles(space):
@@ -4111,6 +4202,7 @@ def main(argv=None):
     integ.set_defaults(func=cmd_integration)
     view_p = sub.add_parser("view", help="show the human a repo or a spot in the file viewer (diffs, markdown, code)")
     view_p.add_argument("what", nargs="*", help="factory | ROLE | subtask N | PATH[:LINE[-LINE]] (default: the project)")
+    view_p.add_argument("--heading", help="open a Markdown file rendered, at this heading")
     view_p.set_defaults(func=cmd_view)
     merge_p = sub.add_parser("merge", help="merge a worktree member's branch into the integration branch")
     merge_p.add_argument("role")
@@ -4202,7 +4294,6 @@ def main(argv=None):
     faccept = factory_sub.add_parser("accept", help="the human commits the factory's pending proposals")
     faccept.add_argument("message", nargs="+")
     freject = factory_sub.add_parser("reject", help="the human sets pending proposals aside (git stash), all or by path")
-    view_p.add_argument("--heading", help="open a Markdown file rendered, at this heading")
     freject.add_argument("paths", nargs="*", help="files or folders in the factory (default: all proposals)")
     fup = factory_sub.add_parser("upgrade", help="move a member to the factory's current version of its role")
     fup.add_argument("role")
@@ -4229,6 +4320,9 @@ def main(argv=None):
     cycle_sub.add_parser("advance", help="leave the phase when its gate is met")
     approve_p = cycle_sub.add_parser("approve", help="the human approves the current gate or a pending amendment")
     approve_p.add_argument("--via-key", action="store_true", help=argparse.SUPPRESS)
+    approve_p.add_argument("--via-question", action="store_true", help=argparse.SUPPRESS)
+    approve_p.add_argument("--answered", metavar="CALL", help=argparse.SUPPRESS)
+    cycle_sub.add_parser("ask", help="the question with which the orchestrator asks the human to approve the gate")
     cycle_sub.add_parser("close", help="close a cycle in verify whose gate is met (same as advance there)")
     cycle_sub.add_parser("sessions", help="every conversation of the cycle and where its transcript is")
     cycle_sub.add_parser("propose", help="send each owner its proposed subtasks to agree or counter")
