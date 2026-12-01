@@ -14,6 +14,7 @@ used to find and tag panes, never on their own to close or restart one.
 """
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -93,6 +94,7 @@ def _state_dir():
 
 STATE_DIR = _state_dir()
 AGY_CONVERSATIONS = os.path.expanduser("~/.gemini/antigravity-cli/conversations")
+AGY_HISTORY = os.path.expanduser("~/.gemini/antigravity-cli/history.jsonl")  # every prompt, with its folder
 REGISTRY = os.path.join(STATE_DIR, "teams.json")
 TERMINALS = os.path.join(STATE_DIR, "terminals.json")
 PROMPTS_DIR = os.path.join(STATE_DIR, "prompts")  # system prompts the map opened in the viewer
@@ -3052,7 +3054,7 @@ def cycle_transition(space, me, number, route=None):
     """
     state = cycles.load(space.root, number)
     tag = freeze_plan(space, state) if state["phase"] == "plan" else None
-    current = team_sessions(space)
+    current = team_sessions(space, state["started"])
     with cycles.editing(space.root, number) as state:
         cycles.note_sessions(state, current)
         if route:
@@ -3110,13 +3112,54 @@ def parse_needs(text):
         raise TeamError(f"--needs takes subtask numbers, e.g. 1,2 (got {text!r})") from None
 
 
-def team_sessions(space):
-    """[(role, kind, session)] for every agent of the team with a recorded conversation."""
+def team_sessions(space, since=None):
+    """[(role, kind, session)] for every agent of the team with a recorded conversation.
+
+    `since` (a cycle's start) also finds Antigravity conversations that Herdr
+    did not report, from Antigravity's own history.
+    """
     orch = space.team["orchestrator"]
     rows = [(ORCHESTRATOR, orch.get("kind", "claude"), orch.get("session"))]
-    rows += [(m["role"], m.get("kind") or space.team.get("default_kind", "claude"), m.get("session"))
-             for m in space.team["member"]]
+    for member in space.team["member"]:
+        kind = member.get("kind") or space.team.get("default_kind", "claude")
+        session = member.get("session")
+        if kind == "agy" and not session and since:
+            session = agy_conversation(space, member, since)
+        rows.append((member["role"], kind, session))
     return [r for r in rows if r[2]]
+
+
+def member_folder(space, member):
+    return os.path.realpath(os.path.join(space.root, member.get("cwd") or ""))
+
+
+def agy_conversation(space, member, since):
+    """The conversation Antigravity last used in this member's folder for a Horchestra message.
+
+    None when another Antigravity member shares the folder: the history does
+    not say which of them it was. `since` is a UTC stamp like a cycle's start.
+    """
+    folder = member_folder(space, member)
+    sharing = [m for m in space.team["member"]
+               if (m.get("kind") or space.team.get("default_kind")) == "agy" and member_folder(space, m) == folder]
+    if len(sharing) > 1:
+        return None
+    start_ms = datetime.datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp() * 1000
+    found = None
+    try:
+        with open(AGY_HISTORY, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                    ours = (str(row["display"]).startswith("[horchestra]") and row["timestamp"] >= start_ms
+                            and os.path.realpath(row["workspace"]) == folder)
+                    if ours and row.get("conversationId"):
+                        found = row["conversationId"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        return None
+    return found
 
 
 def held_dir(space, state):
@@ -3165,7 +3208,7 @@ def record_cycle_sessions(space, ended=None, hold=False):
     state = active_cycle(space)
     if state is None:
         return None
-    current = team_sessions(space)
+    current = team_sessions(space, state["started"])
     with cycles.editing(space.root, state["id"]) as state:
         cycles.note_sessions(state, current)
         if ended:
