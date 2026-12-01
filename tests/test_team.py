@@ -227,7 +227,7 @@ class ClaudeConfigDirTest(unittest.TestCase):
             os.makedirs(os.path.join(tmp, "projects", "-p"))
             open(os.path.join(tmp, "projects", "-p", "abc.jsonl"), "w").close()
             with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": tmp}):
-                self.assertEqual(team.agent_file(), os.path.join(tmp, "agents", "orchestrator.md"))
+                self.assertEqual(team.agent_file(), os.path.join(tmp, "agents", "horchestra-orchestrator.md"))
                 self.assertTrue(team.session_on_disk("claude", "abc"))
                 self.assertFalse(team.session_on_disk("claude", "missing"))
 
@@ -273,7 +273,7 @@ class AgyOrchestratorTest(unittest.TestCase):
             agent = fh.read()
         self.assertIn("horchestra-team scan", agent)
         self.assertIn(self.space.team_file, agent)
-        self.assertNotIn("claude --agent orchestrator", agent)  # frontmatter dropped
+        self.assertNotIn("name: horchestra-orchestrator\ndescription: Session agent", agent)  # frontmatter dropped
 
     def test_resume_keeps_the_agent(self):
         self.space.entry = lambda role: self.space.team["orchestrator"]

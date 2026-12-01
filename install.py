@@ -61,7 +61,7 @@ BLOCK_RE = re.compile(r"# >>> (?:horchestra|herdr-orchestra)\b.*?# <<< (?:horche
 LINKS = [
     ("bin/horchestra-team", os.path.join(BIN_DIR, "horchestra-team")),
     ("bin/horchestra-tag", os.path.join(BIN_DIR, "horchestra-tag")),
-    ("agents/orchestrator.md", os.path.join(AGENTS_DIR, "orchestrator.md")),
+    ("agents/orchestrator.md", os.path.join(AGENTS_DIR, "horchestra-orchestrator.md")),
 ]
 # Deprecated pre-0.1 command names: only kept up to date where an older
 # install already linked them (running agents may still call them).
@@ -69,9 +69,12 @@ LEGACY_LINKS = [
     ("bin/agentmap-team", os.path.join(BIN_DIR, "agentmap-team")),
     ("bin/agentmap-tag", os.path.join(BIN_DIR, "agentmap-tag")),
 ]
+# `claude --agent orchestrator` by hand started an orchestrator without its kit and hooks: setup removes it.
+REMOVED_LINKS = [("agents/orchestrator.md", os.path.join(AGENTS_DIR, "orchestrator.md"))]
 if os.path.realpath(AGENTS_DIR) != os.path.realpath(DEFAULT_AGENTS_DIR):
-    # Set up before CLAUDE_CONFIG_DIR was set: teardown still removes that link.
-    LEGACY_LINKS.append(("agents/orchestrator.md", os.path.join(DEFAULT_AGENTS_DIR, "orchestrator.md")))
+    # Set up before CLAUDE_CONFIG_DIR was set: teardown still removes these links.
+    LEGACY_LINKS.append(("agents/orchestrator.md", os.path.join(DEFAULT_AGENTS_DIR, "horchestra-orchestrator.md")))
+    REMOVED_LINKS.append(("agents/orchestrator.md", os.path.join(DEFAULT_AGENTS_DIR, "orchestrator.md")))
 
 
 def read(path):
@@ -171,12 +174,16 @@ def install_links(report):
             os.remove(dest)
         os.symlink(source, dest)
         report(f"linked   {dest} -> {source}")
+    for source_rel, dest in REMOVED_LINKS:
+        if is_ours(dest, source_rel):
+            os.remove(dest)
+            report(f"removed  {dest} (start a project with `horchestra-team up`)")
     if BIN_DIR not in os.environ.get("PATH", "").split(os.pathsep):
         report(f"NOTE     {BIN_DIR} is not on your PATH; add it so agents can run horchestra-team")
 
 
 def remove_links(report):
-    for source_rel, dest in LINKS + LEGACY_LINKS:
+    for source_rel, dest in LINKS + LEGACY_LINKS + REMOVED_LINKS:
         if is_ours(dest, source_rel):
             os.remove(dest)
             report(f"removed  {dest}")

@@ -86,12 +86,13 @@ class LinkTest(unittest.TestCase):
         install.LINKS = [("bin/horchestra-team", os.path.join(home, "bin", "horchestra-team")),
                          ("agents/orchestrator.md", os.path.join(home, "agents", "orchestrator.md"))]
 
-        self.saved_legacy = install.LEGACY_LINKS
+        self.saved_legacy, self.saved_removed = install.LEGACY_LINKS, install.REMOVED_LINKS
+        install.REMOVED_LINKS = [("agents/orchestrator.md", os.path.join(home, "old", "orchestrator.md"))]
         install.LEGACY_LINKS = [("bin/agentmap-team", os.path.join(home, "bin", "agentmap-team"))]
 
     def tearDown(self):
         install.LINKS, install.BIN_DIR = self.saved
-        install.LEGACY_LINKS = self.saved_legacy
+        install.LEGACY_LINKS, install.REMOVED_LINKS = self.saved_legacy, self.saved_removed
         install.ROOT = self.saved_root
         self.tmp.cleanup()
 
@@ -103,6 +104,17 @@ class LinkTest(unittest.TestCase):
         install.remove_links(out.append)
         for _, dest in install.LINKS:
             self.assertFalse(os.path.lexists(dest))
+
+    def test_setup_removes_the_agent_people_started_by_hand(self):
+        old = install.REMOVED_LINKS[0][1]
+        os.makedirs(os.path.dirname(old))
+        os.symlink(os.path.join(install.ROOT, "agents/orchestrator.md"), old)
+        install.install_links(lambda _line: None)
+        self.assertFalse(os.path.lexists(old))
+        with open(old, "w") as fh:
+            fh.write("my own orchestrator agent")
+        install.install_links(lambda _line: None)
+        self.assertTrue(os.path.isfile(old))
 
     def test_foreign_files_are_never_replaced(self):
         dest = install.LINKS[1][1]
@@ -270,7 +282,7 @@ class ConfigDirAndWriteErrorTest(unittest.TestCase):
                 fresh = importlib.reload(install)
                 self.assertEqual(fresh.AGENTS_DIR, os.path.join(tmp, "agents"))
                 dests = [d for _s, d in fresh.LEGACY_LINKS]
-                self.assertIn(os.path.join(fresh.DEFAULT_AGENTS_DIR, "orchestrator.md"), dests)
+                self.assertIn(os.path.join(fresh.DEFAULT_AGENTS_DIR, "horchestra-orchestrator.md"), dests)
         importlib.reload(install)  # back to the real environment for other tests
 
     def test_unwritable_config_dir_is_reported_not_raised(self):

@@ -63,8 +63,8 @@
   is told.
 - Antigravity conversations are recorded for the retro even without Herdr's
   `antigravity-cli` integration.
-- The orchestrator runs on Claude's most capable model (`fable`), also
-  when started by hand, unless `[orchestrator] args` or `--model` names another.
+- The orchestrator runs on Claude's most capable model (`fable`) unless
+  `[orchestrator] args` names another.
 - team.toml keeps team-wide lists (`deny_skills`, `agy_allow`) on every save,
   and commands that save at the same time keep each other's changes.
 - A cycle only leaves the phase whose gate was checked, and a subtask whose
@@ -77,6 +77,9 @@
   (`hire --mcp / --writes / --agy-allow`), and a member that could not enforce
   them does not start. `factory upgrade` takes the new card and keeps the
   project's own skills and choices. No track record or changelog files.
+- `horchestra-team up` is the only way to start an orchestrator. `claude --agent
+  orchestrator`, which started one without its kit and hooks, is gone: setup
+  removes its agent file, and the map no longer suggests it.
 - team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own
   files, and unused code is gone.
 - Times are right in summer; `CODEX_HOME` is honoured; `respawn fe` finds `FE`;

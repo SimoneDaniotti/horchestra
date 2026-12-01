@@ -62,7 +62,7 @@ It never overwrites files it did not create. A symlink in `~/.local/bin` or
 `~/.claude/agents` is replaced (setup) or removed (teardown) only if it points
 into a Horchestra plugin directory (one whose `herdr-plugin.toml` has id
 `horchestra`, or the legacy `agent-map`). Your own symlinks with the same
-names (say, an `orchestrator.md` from your dotfiles) are left alone: setup
+names (say, a `horchestra-team` from your dotfiles) are left alone: setup
 reports them as SKIPPED and teardown as kept. Edits to Herdr's `config.toml`
 are atomic and keep the file's permissions; a symlinked `config.toml` is
 written through to its target. If an edit would make a valid config invalid
@@ -78,12 +78,17 @@ In any space, open a tab in the project folder and run:
 horchestra-team up
 ```
 
-It starts `claude --agent orchestrator` in that pane with Horchestra's launch
-args, which load the skills kit. Typed by hand, `claude --agent orchestrator`
-runs too, but without the kit `/grill-with-docs`, `/to-tickets` and `/retro`
-are unknown commands: `init` and `flow` warn about it, `cycle start`, `retro
-start` and `slash` refuse, and `horchestra-team respawn orchestrator` restarts
-it with the kit, keeping its conversation.
+It starts the orchestrator in that pane with its skills, hooks and settings.
+This is the only way to start one: `claude --agent orchestrator` no longer
+exists. Later, in the project folder:
+
+| To | Run |
+| --- | --- |
+| bring back a closed space, with every conversation | `horchestra-team reopen` |
+| restart the running orchestrator, keeping its conversation | `horchestra-team respawn orchestrator` |
+
+After a Herdr restart the team comes back by itself. When the orchestrator has
+quit, `up` starts a new conversation.
 
 Then tell it what you want, or just "set up the team". On its first turn it:
 
@@ -228,7 +233,7 @@ session = "a3ff62c9-…"
 | `horchestra-team respawn R \| --all` | restart a Claude agent in place with its current profile, keeping its conversation |
 | `horchestra-team reopen` | recreate a closed space from team.toml: one tab per role, every agent resumed with its conversation and profile |
 | `horchestra-team forget` | stop restoring the current team after Herdr restarts (`up` registers it again) |
-| `horchestra-team up [--kind K]` | start `claude --agent orchestrator` (or another kind, e.g. `agy`) in the current pane (also the `horchestra.team-up` action) |
+| `horchestra-team up [--kind K]` | start the orchestrator (or another kind, e.g. `agy`) in the current pane (also the `horchestra.team-up` action) |
 
 Which commands create team.toml: only `up`, `init` and `adopt`, and they
 refuse to do so directly in your home folder or at `/` unless you pass
@@ -241,7 +246,7 @@ team.toml is type-checked on load and errors name the field (e.g.
 `member[0] (qa).args must be a list of strings`). `args = "x y"` (a single
 string) is treated as one argument. `cwd` must be a relative folder inside the
 project. Horchestra honours `CLAUDE_CONFIG_DIR`: it looks for the orchestrator
-agent at `$CLAUDE_CONFIG_DIR/agents/orchestrator.md` and for resumable
+agent at `$CLAUDE_CONFIG_DIR/agents/horchestra-orchestrator.md` and for resumable
 sessions in `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude`).
 
 `fire R` works only for a member listed in team.toml (never `orchestrator`); a

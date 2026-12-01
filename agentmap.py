@@ -714,7 +714,7 @@ class App:
         elif not self.order:
             self.put(top, 1, "no spaces" if self.overview else "no agents in this space", attr["dim"])
             self.put(top + 2, 1, "start one with:", attr["dim"])
-            self.put(top + 3, 1, "claude --agent orchestrator", attr["dim"])
+            self.put(top + 3, 1, "horchestra-team up", attr["dim"])
         else:
             renderer = {"cards": views.render_cards, "graph": views.render_graph,
                         "compact": views.render_compact}[mode]

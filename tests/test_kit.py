@@ -88,9 +88,12 @@ class OrchestratorModelTest(KitCase):
     def test_the_orchestrator_runs_on_the_most_capable_model_by_default(self):
         self.assertEqual(self.model(), ["fable"])
 
-    def test_an_orchestrator_started_by_hand_runs_on_it_too(self):
+    def test_the_agent_file_is_the_one_up_starts(self):
         with open(os.path.join(team.PLUGIN_ROOT, "agents", "orchestrator.md")) as fh:
-            self.assertIn(f"\nmodel: {team.ORCHESTRATOR_MODEL}\n", fh.read().split("---")[1])
+            head = fh.read().split("---")[1]
+        self.assertIn(f"\nname: {team.ORCHESTRATOR_AGENT}\n", head)
+        self.assertIn(f"\nmodel: {team.ORCHESTRATOR_MODEL}\n", head)
+        self.assertEqual(os.path.basename(team.agent_file()), f"{team.ORCHESTRATOR_AGENT}.md")
 
     def test_args_in_team_toml_choose_another_model(self):
         self.assertEqual(self.model(args=["--model", "opus"]), ["opus"])
@@ -256,12 +259,12 @@ class KitRefreshTest(KitCase):
 
 
 class HandStartedOrchestratorTest(KitCase):
-    """`claude --agent orchestrator` typed by hand: no kit --add-dir, so no kit slash commands."""
+    """An orchestrator Horchestra did not start (`init` in a plain `claude`): no kit --add-dir, so no kit slash commands."""
 
     def setUp(self):
         super().setUp()
         self.fetch()
-        self.commands[self.orch] = ["claude --agent orchestrator"]
+        self.commands[self.orch] = ["claude"]
 
     def kit_prompts(self):
         return [p for p in self.herdr.prompts_to(self.orch) if p.startswith(("/grill-with-docs", "/retro"))]

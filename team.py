@@ -51,6 +51,8 @@ from teamfile import (  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.realpath(__file__))
 LABEL_PREFIX = "team:"
+# Only Horchestra starts this agent: typed by hand it would lack the kit, the hooks and the settings.
+ORCHESTRATOR_AGENT = "horchestra-orchestrator"
 AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")  # Herdr agent names
 START_TIMEOUT_MS = 90000
 READY_WAIT_MS = 300000
@@ -103,7 +105,7 @@ PROMPTS_DIR = os.path.join(STATE_DIR, "prompts")  # system prompts the map opene
 
 def agent_file():
     """The installed orchestrator session agent (honours $CLAUDE_CONFIG_DIR)."""
-    return os.path.join(roles.claude_config_dir(), "agents", "orchestrator.md")
+    return os.path.join(roles.claude_config_dir(), "agents", f"{ORCHESTRATOR_AGENT}.md")
 
 
 # The most capable Claude model: the alias follows its newest version. `args` in team.toml overrides it.
@@ -750,7 +752,7 @@ def agent_commands(pane_id):
 def orchestrator_kit_problem(space, pane):
     """Why the running orchestrator cannot use the kit's slash commands, or None.
 
-    An orchestrator started by hand (`claude --agent orchestrator`) lacks the
+    An orchestrator that Horchestra did not start (a plain `claude`) lacks the
     kit's --add-dir, so /grill-with-docs, /to-tickets and /retro are unknown
     commands in it. None also when its process cannot be found.
     """
@@ -832,7 +834,7 @@ def orchestrator_args(space, team):
     if kind == "claude" and os.path.isfile(agent_file()):
         # The installed session agent carries the protocol, and
         # `claude --resume` keeps it.
-        args = ["--name", ORCHESTRATOR, "--agent", "orchestrator", *args]
+        args = ["--name", ORCHESTRATOR, "--agent", ORCHESTRATOR_AGENT, *args]
     elif kind == "claude":
         # Multi-line text cannot be passed safely as a shell argument; hand
         # Claude a file instead so the protocol lives in its system prompt.

@@ -67,7 +67,7 @@ class JourneyCase(unittest.TestCase):
         # `install.py install` would have put the orchestrator session agent here.
         os.makedirs(os.path.join(self.claude, "agents"))
         shutil.copy(os.path.join(team.PLUGIN_ROOT, "agents", "orchestrator.md"),
-                    os.path.join(self.claude, "agents", "orchestrator.md"))
+                    os.path.join(self.claude, "agents", "horchestra-orchestrator.md"))
 
         self.herdr = FakeHerdr(claude_config_dir=self.claude).install(self)
         # Never read this machine's real processes: a fake pane id can match a
@@ -441,7 +441,7 @@ class RestartJourneyTest(JourneyCase):
         self.assertEqual(arg_after(self.herdr.launches_of(be)[-1]["args"], "--agent"), "horchestra-be")
         orch_args = self.herdr.launches_of(self.orch)[-1]["args"]
         self.assertEqual(orch_args[:2], ["--resume", sessions[self.orch]])
-        self.assertEqual(arg_after(orch_args, "--agent"), "orchestrator")
+        self.assertEqual(arg_after(orch_args, "--agent"), "horchestra-orchestrator")
 
         notes = [t for t in self.herdr.prompts_to(self.orch) if t.startswith("[horchestra] Herdr restarted")]
         self.assertEqual(len(notes), 1)
