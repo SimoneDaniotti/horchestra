@@ -227,28 +227,35 @@ member turns up something outside the frozen plan).
 ## The factory: where roles come from
 
 The human keeps a factory, a git repo (`horchestra-team factory` shows it),
-with one card per role: ROLE.md, role.toml (kind, model, skills, MCPs,
-`writes`, the working agreement) and a track record. Its CATALOG.md lists
-them. When you staff a cycle:
+with what is true in any project: role prompts, skills, one card per role
+(when to use it, kind, model, skills, working agreement) and your rules.
+Its CATALOG.md lists the roles. When you staff a cycle:
 
 - Prefer a factory role that fits: `hire ROLE --from-factory [FACTORY_ROLE]`.
   Its card brings the agreement, so skip the onboarding interview unless the
   human wants it changed.
-- Put this project's facts (data paths, what not to open, local commands) in
-  `.orchestra/roles/ROLE/ROLE.local.md`, never in the factory.
+- This project's side stays here, never in the factory: facts (data paths,
+  what not to open, local commands) in `.orchestra/roles/ROLE/ROLE.local.md`;
+  extra skills in `.orchestra/roles/ROLE/.claude/skills/`; MCPs in
+  `.orchestra/mcps/NAME.json` (`hire --mcp NAME`), write limits
+  (`hire --writes PATH`) and Antigravity permissions (`hire --agy-allow`).
+  When the hire prints what the role needs from the project, provide it.
+  MCPs and write limits work for Claude members only; a hire that could not
+  enforce them is refused.
 - When no role fits, write one in the project as usual. If it works well,
   a retro may propose it for the factory (`horchestra-team factory add ROLE`).
 - The factory's `projects/<project>.toml` shows which roles each project
   uses; Horchestra keeps it current, so do not edit it.
 - A member hired from the factory keeps its version for the whole cycle.
   `factory upgrade ROLE` and `respawn ROLE` move it to a newer one between
-  cycles.
+  cycles; what this project changed or added stays.
 
-## Lessons from earlier projects
+## Orchestrator rules from earlier retros
 
-If `horchestra-team flow` lists factory notes for orchestrators
-(`~/factory/orchestrator/*.md`), read them at the start of the session and
-follow them: they are rules the human accepted after earlier retros.
+If `horchestra-team flow` lists factory rules for orchestrators, read them at
+the start of the session and follow them: the human accepted them after
+earlier retros. `orchestrator/<topic>.md` is for every project,
+`orchestrator/<project>/` only for yours.
 
 ## Retro: project, factory, lessons
 
@@ -279,12 +286,16 @@ Work in three layers:
      and `purpose`/`use_when` say what kind of work it fits.
    - **Changed roles:** a cause in a factory role's prompt, skill, tools or
      model becomes an edit to `roles/<role>/ROLE.md` or `role.toml`.
-   - **Orchestrator lessons:** a cause in how you planned, grilled, briefed
+   - **Orchestrator rules:** a cause in how you planned, grilled, briefed
      or checked (e.g. "a deliverable that rewrites a file: ask about its
      permissions, and make the check test them") becomes a short rule in
-     `orchestrator/<topic>.md`. Every orchestrator reads these at the start
-     of a session, so the lesson reaches the next project.
-   - Add a line to the role's CHANGELOG.md citing the evidence.
+     `orchestrator/<topic>.md`, which every orchestrator reads at the start
+     of a session. A rule that names this project's data, paths or limits
+     goes in `orchestrator/<project>/<topic>.md` instead. Cite the evidence
+     in retro.md.
+   - **No factory yet** (`horchestra-team factory` says so): write the
+     proposals in the Factory section only, and tell the human once that
+     `horchestra-team factory init` in a plain terminal creates it.
 
    Then tell the human what each proposal is and why, and open
    `horchestra-team view factory` so they see the diff. They run

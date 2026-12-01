@@ -72,6 +72,13 @@
 - A restart note waits for a draft as well as a dialog.
 - Permission requests reach the orchestrator whole; one whose command is
   partly hidden on screen cannot be approved from there.
+- The factory holds role prompts, skills, cards and orchestrator rules (general
+  and per project). MCPs, write paths and permissions are the project's
+  (`hire --mcp / --writes / --agy-allow`), and a member that could not enforce
+  them does not start. `factory upgrade` takes the new card and keeps the
+  project's own skills and choices. No track record or changelog files.
+- team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own
+  files, and unused code is gone.
 - Times are right in summer; `CODEX_HOME` is honoured; `respawn fe` finds `FE`;
   wrong numbers print a message instead of a traceback.
 - `horchestra-team handover`: at half context the orchestrator's conversation

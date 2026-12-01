@@ -647,35 +647,37 @@ cycle gate*, when those keys are free.
 
 ### The factory: roles every team is staffed from
 
-The factory is your own git repo of role prompts, skills and MCPs
-(`~/factory`, or `$HORCHESTRA_FACTORY`). Every team is staffed from it, and
-every cycle's retro proposes improvements to it.
+The factory is your own git repo (`~/factory`, or `$HORCHESTRA_FACTORY`) of
+what is true in any project: role prompts, skills, role cards and rules for
+orchestrators. Every team is staffed from it, and every retro proposes
+improvements to it.
 
 ```sh
-horchestra-team factory init --from ~/Projects/asana_final_results/team.toml   # seed it once
-horchestra-team factory                     # roles and their track record
+horchestra-team factory init        # you, in a plain terminal (--from <team.toml> seeds it)
+horchestra-team factory             # its roles and who uses them
 horchestra-team hire econ --from-factory    # or: hire analyst --from-factory econ
 horchestra-team factory accept "📝 docs: econ names row ids in errors"   # you, after a retro
 horchestra-team factory reject              # sets the proposals aside (git stash)
 ```
 
-- **A role** is `roles/<role>/ROLE.md` plus a `role.toml` card: purpose, when
-  to use it, kind and model, skills, MCPs, `writes` and the working agreement.
-  Hiring from the factory copies the role into the project, records its
-  version, and brings the agreement, so no onboarding interview is needed.
-- **Which project uses what:** `projects/<project>.toml` lists the factory
-  roles a project uses (member → `role@version`). Hiring from the factory,
-  `factory upgrade` and `fire` keep it current, and CATALOG.md shows each
-  role's "Used by". Roles themselves are shared, so an improvement reaches
-  every project that upgrades to it.
-- **Project facts** go in the project's `.orchestra/roles/<role>/ROLE.local.md`,
-  which is added after the factory prompt.
-- **`writes`** limits a Claude member's file edits to those paths, through a
-  hook. **`mcps`** gives the member the factory's `mcps/<name>.json` servers.
+| In the factory | In the project |
+| --- | --- |
+| `roles/<role>/ROLE.md`: the general prompt | `.orchestra/roles/<role>/ROLE.local.md`: this project's facts, added after it |
+| `skills/<skill>/`: shared skills, each stored once | `.orchestra/roles/<role>/.claude/skills/`: extra skills, kept by upgrades |
+| `roles/<role>/role.toml`: purpose, when to use it, what it needs, kind, model, skills, working agreement | team.toml: MCPs (`--mcp`, from `.orchestra/mcps/<name>.json`), `--writes` paths, `--agy-allow` |
+| `orchestrator/<topic>.md`: rules every orchestrator reads | |
+| `orchestrator/<project>/<topic>.md`: rules for that project's orchestrator | a role of its own in `.orchestra/roles/<role>/`, not from the factory |
+
+- **Hiring** copies the role into the project and records its version. An
+  upgrade replaces only what the factory brought, and takes the card's new
+  fields unless the project had changed them.
+- **Limits always hold:** MCPs and write paths work for Claude members, and a
+  member whose kind cannot enforce them is refused, as is a card that tries to
+  set them.
+- **Which project uses what:** `projects/<project>.toml` (member →
+  `role@version`), kept current by Horchestra and shown in CATALOG.md.
 - **Proposals:** the retro edits the factory but never commits. You accept
   or reject, and a retro cannot close before you do.
-- **Track record:** at close, each factory role's results go into its track
-  record (subtasks, verified first try, reopens), shown in `CATALOG.md`.
 - **glitch-walk:** `factory init` adds the `glitch-walk` skill
   (Glitch Cat Club, MIT) for the tutor's walks through the project's own code.
 

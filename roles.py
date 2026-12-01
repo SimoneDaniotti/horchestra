@@ -439,6 +439,31 @@ def write_settings(state_dir, key, profile, plugins=None, guard=None, writes=Non
     return write_settings_file(state_dir, key, settings)
 
 
+def read_mcps(team_root, names):
+    """The servers in the project's .orchestra/mcps/<name>.json files."""
+    servers = {}
+    for name in names:
+        file = os.path.join(team_root, ".orchestra", "mcps", f"{name}.json")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name.startswith("."):
+            raise RoleError(f"invalid MCP name {name!r}")
+        try:
+            with open(file) as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            raise RoleError(f"MCP {name!r}: cannot read {file}: {exc}") from exc
+        servers.update(data.get("mcpServers", data))
+    return servers
+
+
+def mcp_config(team_root, names, out):
+    """Write those servers as one --mcp-config file; returns its path."""
+    servers = read_mcps(team_root, names)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w") as fh:
+        json.dump({"mcpServers": servers}, fh, indent=2)
+    return out
+
+
 def settings_path(state_dir, key):
     return os.path.join(state_dir, "settings", re.sub(r"[^A-Za-z0-9_.-]", "-", key) + ".json")
 

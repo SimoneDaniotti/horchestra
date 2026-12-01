@@ -1,44 +1,46 @@
-"""The factory: the human's home repo of role prompts, skills and MCPs.
+"""The factory: the human's home repo of role prompts, skills and orchestrator rules.
 
 Every new team is staffed from it, and every retro improves it. It is a git
-repo the human owns (default `~/factory`, or $HORCHESTRA_FACTORY):
+repo the human owns (default `~/factory`, or $HORCHESTRA_FACTORY), and it
+holds only what is true in any project:
 
     CATALOG.md                 generated: one card per role
     roles/<role>/ROLE.md       the role's system prompt
-    roles/<role>/role.toml     purpose, use_when, kind, model, skills, mcps, ...
-    roles/<role>/CHANGELOG.md  every change, with the evidence behind it
+    roles/<role>/role.toml     its card: purpose, use_when, kind, model, skills, working agreement
     roles/<role>/CLAUDE.md     optional extra memory
     roles/<role>/.claude/skills/<skill>/   skills only this role has
-    skills/<skill>/            shared skills a role.toml can list
-    mcps/<name>.json           MCP server configs ({"mcpServers": {...}})
-    rules/ orchestrator/ overlays/          shared instructions
+    skills/<skill>/            shared skills a role.toml can list, each stored once
+    orchestrator/<topic>.md    rules every orchestrator reads
+    orchestrator/<project>/<topic>.md      rules only that project's orchestrator reads
     projects/<project>.toml    which roles each project uses: member = "role@commit"
-    record/<role>.csv          track record per role version
+
+What depends on a project stays in the project: facts in the role's
+`ROLE.local.md`, extra skills in its `.claude/skills/`, and MCPs, write paths
+and permissions in team.toml and `.orchestra/mcps/`.
 
 `hire --from-factory` copies a role into the project's `.orchestra/roles/`
-and records its version (`<role>@<commit>`); project facts go in the
-project's `ROLE.local.md`, never into the factory. Retro proposals are left
-as uncommitted changes for the human to accept or reject.
+and records its version (`<role>@<commit>`). Retro proposals are left as
+uncommitted changes for the human to accept or reject.
 """
 
-import csv
+import filecmp
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-import time
 import tomllib
 
-FOLDERS = ("roles", "projects", "skills", "mcps", "rules", "orchestrator", "overlays", "record")
+FOLDERS = ("roles", "projects", "skills", "orchestrator")
 LOCAL_MD = "ROLE.local.md"
-MARKER = "FACTORY"  # in a project role folder: "<role>@<commit>"
-ROLE_FIELDS = ("purpose", "use_when", "avoid", "kind", "model", "verifier", "skills", "uses_skills",
-               "only_skills", "deny_skills", "mcps", "agy_allow", "writes",
-               "call_when", "handoff", "reporting")
-LIST_FIELDS = ("skills", "uses_skills", "only_skills", "deny_skills", "mcps", "agy_allow", "writes")
-RECORD_COLUMNS = ("date", "project", "cycle", "size", "version", "subtasks", "verified_first_try", "reopens")
+MARKER = "FACTORY"  # in a project role folder: what came from the factory, as JSON
+ROLE_FIELDS = ("purpose", "use_when", "avoid", "needs", "kind", "model", "verifier", "skills", "uses_skills",
+               "only_skills", "deny_skills", "call_when", "handoff", "reporting")
+# The card fields a member takes over in team.toml (`skills` are copied, the rest is for choosing a role).
+MEMBER_FIELDS = ("verifier", "uses_skills", "only_skills", "deny_skills", "call_when", "handoff", "reporting")
+LIST_FIELDS = ("skills", "uses_skills", "only_skills", "deny_skills")
+PROJECT_FIELDS = ("mcps", "writes", "agy_allow")  # a project's own limits and tools, never in a card
 GLITCH_SKILLS = "https://github.com/Glitch-Cat-Club/glitch-skills.git"
 NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}")
 
@@ -127,6 +129,11 @@ def read_role(path, name):
         return {}
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise FactoryError(f"cannot read {toml}: {exc}") from exc
+    misplaced = [key for key in PROJECT_FIELDS if data.get(key)]
+    if misplaced:
+        # Ignoring them would start the member without its limits.
+        raise FactoryError(f"{toml} sets {', '.join(misplaced)}: these belong to the project (hire with "
+                           "--writes, --mcp or --agy-allow); take them out of the card")
     for key in LIST_FIELDS:
         if isinstance(data.get(key), str):
             data[key] = [data[key]]
@@ -150,83 +157,136 @@ def _copy_tree(src, dst):
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
 
 
-def _copy_profile(src, dst, keep=(LOCAL_MD,)):
-    """Copy ROLE.md, CLAUDE.md and .claude/skills from src to dst (dst's `keep` files survive)."""
-    os.makedirs(dst, exist_ok=True)
-    for name in ("ROLE.md", "CLAUDE.md"):
-        if os.path.isfile(os.path.join(src, name)):
-            shutil.copy2(os.path.join(src, name), os.path.join(dst, name))
-        elif name not in keep and os.path.isfile(os.path.join(dst, name)):
-            os.remove(os.path.join(dst, name))
-    skills = os.path.join(src, ".claude", "skills")
-    if os.path.isdir(skills):
-        _copy_tree(skills, os.path.join(dst, ".claude", "skills"))
+def skill_names(folder):
+    base = os.path.join(folder, ".claude", "skills")
+    try:
+        return sorted(n for n in os.listdir(base) if os.path.isfile(os.path.join(base, n, "SKILL.md")))
+    except OSError:
+        return []
 
 
-def changelog(path, name, line, now=None):
-    log = os.path.join(role_dir(path, name), "CHANGELOG.md")
-    head = "" if os.path.isfile(log) else f"# {name}: changes\n\n"
-    with open(log, "a") as fh:
-        fh.write(head + f"- {time.strftime('%Y-%m-%d', time.localtime(now))}: {line}\n")
+def same_tree(a, b):
+    """Whether two skill folders hold the same files."""
+    def files(folder):
+        return {os.path.relpath(os.path.join(base, n), folder): os.path.join(base, n)
+                for base, _, names in os.walk(folder) for n in names
+                if "__pycache__" not in base and n != ".DS_Store"}
+
+    left, right = files(a), files(b)
+    return left.keys() == right.keys() and all(filecmp.cmp(left[n], right[n], shallow=False) for n in left)
 
 
-def import_role(path, folder, name, member, project):
-    """Copy a project role into the factory, with a role.toml from its team.toml entry."""
+def import_role(path, folder, name, member):
+    """Propose a project role for the factory, with a card from its team.toml entry.
+
+    Its skills go to skills/, each stored once; one that differs from the
+    factory's skill of that name stays with the role. Project-only settings
+    (MCPs, write paths, permissions) and the project's facts stay behind.
+    """
     _require(path)
     if not os.path.isfile(os.path.join(folder, "ROLE.md")):
         raise FactoryError(f"{folder} has no ROLE.md to import")
     dst = role_dir(path, name)
-    existed = os.path.isdir(dst)
-    _copy_profile(folder, dst, keep=())
+    data = read_role(path, name) if os.path.isfile(os.path.join(dst, "ROLE.md")) else {}
+    os.makedirs(dst, exist_ok=True)
+    for file in ("ROLE.md", "CLAUDE.md"):
+        if os.path.isfile(os.path.join(folder, file)):
+            shutil.copy2(os.path.join(folder, file), os.path.join(dst, file))
+    shared = list(data.get("skills") or [])
+    for skill in skill_names(folder):
+        src = os.path.join(folder, ".claude", "skills", skill)
+        common = os.path.join(path, "skills", skill)
+        if not os.path.isdir(common):
+            _copy_tree(src, common)
+        if same_tree(src, common):
+            shared.append(skill)
+        else:
+            _copy_tree(src, os.path.join(dst, ".claude", "skills", skill))
     args = [str(a) for a in member.get("args") or []]
     model = args[args.index("--model") + 1] if "--model" in args[:-1] else None
-    data = read_role(path, name) if existed else {}
-    data.update({k: v for k, v in {
-        "purpose": data.get("purpose") or member.get("call_when") or member.get("task", "")[:200],
-        "kind": member.get("kind"), "model": model, "verifier": member.get("verifier"),
-        "uses_skills": member.get("uses_skills"), "only_skills": member.get("only_skills"),
-        "deny_skills": member.get("deny_skills"), "agy_allow": member.get("agy_allow"),
-        "writes": member.get("writes"), "mcps": member.get("mcps"),
-        "call_when": member.get("call_when"), "handoff": member.get("handoff"),
-        "reporting": member.get("reporting")}.items() if v})
+    found = {"purpose": data.get("purpose") or member.get("call_when") or member.get("task", "")[:200],
+             "kind": member.get("kind"), "model": model, "skills": list(dict.fromkeys(shared))}
+    found.update({key: member.get(key) for key in MEMBER_FIELDS})
+    data.update({k: v for k, v in found.items() if v})
     write_role_toml(path, name, data)
-    changelog(path, name, f"{'updated' if existed else 'imported'} from {project} "
-                          f"(.orchestra/roles/{os.path.basename(folder)}); review it for project-specific facts")
     return dst
 
 
-def install_role(path, name, dest):
-    """Copy a factory role into a project role folder; returns (role.toml dict, version).
+def read_marker(dest):
+    """What a project role folder got from the factory last time ({} when nothing, or an old marker)."""
+    try:
+        with open(os.path.join(dest, MARKER)) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
-    Shared skills the role lists under `skills` are copied in as the role's
-    own; the project's ROLE.local.md is kept.
+
+def install_role(path, name, dest):
+    """Copy a factory role into a project role folder; returns (card, version, notes).
+
+    The project's own layer survives: ROLE.local.md, skills it added, and a
+    CLAUDE.md the factory did not bring. The marker records what came from
+    the factory, so an upgrade replaces only that.
     """
     _require(path)
-    data = read_role(path, name)
+    card = read_role(path, name)
     if os.path.isfile(os.path.join(dest, "ROLE.md")) and not os.path.isfile(os.path.join(dest, MARKER)):
         raise FactoryError(f"{dest} holds a project role that did not come from the factory; "
                            "pick another role name, or move that folder first")
-    _copy_profile(role_dir(path, name), dest)
-    missing = []
-    for skill in data.get("skills") or []:
-        src = os.path.join(path, "skills", skill)
-        if os.path.isfile(os.path.join(src, "SKILL.md")):
-            _copy_tree(src, os.path.join(dest, ".claude", "skills", skill))
+    before, notes, role = read_marker(dest), [], role_dir(path, name)
+    sources = {s: os.path.join(path, "skills", s) for s in card.get("skills") or []}
+    missing = [s for s, src in sources.items() if not os.path.isfile(os.path.join(src, "SKILL.md"))]
+    if missing:
+        notes.append(f"the factory has no skills/{', skills/'.join(missing)}; {name} starts without them")
+    sources = {s: src for s, src in sources.items() if s not in missing}
+    sources.update({s: os.path.join(role, ".claude", "skills", s) for s in skill_names(role)})
+    os.makedirs(dest, exist_ok=True)
+    shutil.copy2(os.path.join(role, "ROLE.md"), os.path.join(dest, "ROLE.md"))
+    files = []
+    if os.path.isfile(os.path.join(role, "CLAUDE.md")):
+        if os.path.isfile(os.path.join(dest, "CLAUDE.md")) and "CLAUDE.md" not in before.get("files", []):
+            notes.append("kept the project's own CLAUDE.md for this role")
         else:
-            missing.append(skill)
+            shutil.copy2(os.path.join(role, "CLAUDE.md"), os.path.join(dest, "CLAUDE.md"))
+            files.append("CLAUDE.md")
+    elif "CLAUDE.md" in before.get("files", []) and os.path.isfile(os.path.join(dest, "CLAUDE.md")):
+        os.remove(os.path.join(dest, "CLAUDE.md"))
+    skills = os.path.join(dest, ".claude", "skills")
+    for old in before.get("skills", []):
+        shutil.rmtree(os.path.join(skills, old), ignore_errors=True)
+    installed = []
+    for skill, src in sources.items():
+        if os.path.isdir(os.path.join(skills, skill)):
+            notes.append(f"kept the project's own skill {skill}")
+            continue
+        _copy_tree(src, os.path.join(skills, skill))
+        installed.append(skill)
     ver = version(path)
     with open(os.path.join(dest, MARKER), "w") as fh:
-        fh.write(f"{name}@{ver}\n")
-    if missing:
-        data["_missing_skills"] = missing
-    return data, ver
+        json.dump({"role": f"{name}@{ver}", "skills": installed, "files": files, "card": card}, fh, indent=2)
+    return card, ver, notes
+
+
+def apply_card(entry, card, before=None):
+    """Set a member's fields from a card; a field the project set differently from the old card stays."""
+    for key in MEMBER_FIELDS:
+        if before is None or entry.get(key) == before.get(key):
+            if card.get(key):
+                entry[key] = card[key]
+            else:
+                entry.pop(key, None)
 
 
 # ---- projects ---------------------------------------------------------------
 
 
+def project_key(project):
+    return re.sub(r"[^A-Za-z0-9_.-]", "-", project)
+
+
 def index_path(path, project):
-    return os.path.join(path, "projects", f"{re.sub(r'[^A-Za-z0-9_.-]', '-', project)}.toml")
+    return os.path.join(path, "projects", f"{project_key(project)}.toml")
 
 
 def read_index(path, project):
@@ -284,52 +344,22 @@ def users(path, name):
     return out
 
 
-def mcp_config(path, names, out):
-    """Merge the factory's mcps/<name>.json files into one --mcp-config file."""
-    servers = {}
-    for name in names:
-        file = os.path.join(path, "mcps", f"{check_name(name)}.json")
+# ---- orchestrator rules ----------------------------------------------------
+
+
+def rules(path, project):
+    """Rule files this project's orchestrator reads: the general ones, then its own project's."""
+    out = []
+    for folder in (os.path.join(path, "orchestrator"), os.path.join(path, "orchestrator", project_key(project))):
         try:
-            with open(file) as fh:
-                data = json.load(fh)
-        except (OSError, ValueError) as exc:
-            raise FactoryError(f"MCP {name!r}: cannot read {file}: {exc}") from exc
-        servers.update(data.get("mcpServers", data))
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(out, "w") as fh:
-        json.dump({"mcpServers": servers}, fh, indent=2)
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        out += [os.path.join(folder, n) for n in names if n.endswith(".md")]
     return out
 
 
-# ---- catalog and record -----------------------------------------------------
-
-
-def record_rows(path, name):
-    try:
-        with open(os.path.join(path, "record", f"{name}.csv")) as fh:
-            return list(csv.DictReader(fh))
-    except OSError:
-        return []
-
-
-def add_record(path, name, row):
-    file = os.path.join(path, "record", f"{name}.csv")
-    os.makedirs(os.path.dirname(file), exist_ok=True)
-    new = not os.path.isfile(file)
-    with open(file, "a", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=RECORD_COLUMNS)
-        if new:
-            writer.writeheader()
-        writer.writerow({k: row.get(k, "") for k in RECORD_COLUMNS})
-
-
-def track_line(rows):
-    if not rows:
-        return "no cycles yet"
-    subtasks = sum(int(r.get("subtasks") or 0) for r in rows)
-    first = sum(int(r.get("verified_first_try") or 0) for r in rows)
-    rate = f", {round(100 * first / subtasks)}% verified first try" if subtasks else ""
-    return f"{len(rows)} cycle{'s' * (len(rows) != 1)}, {subtasks} subtasks{rate}"
+# ---- catalog -----------------------------------------------------
 
 
 def catalog(path=None):
@@ -351,14 +381,11 @@ def catalog(path=None):
         skills = (data.get("skills") or []) + (data.get("uses_skills") or [])
         if skills:
             out.append(f"- Skills: {', '.join(dict.fromkeys(skills))}")
-        if data.get("mcps"):
-            out.append(f"- MCPs: {', '.join(data['mcps'])}")
-        if data.get("writes"):
-            out.append(f"- Writes only: {', '.join(data['writes'])}")
+        if data.get("needs"):
+            out.append(f"- Needs from the project: {data['needs']}")
         used = users(path, name)
         out.append("- Used by: " + (", ".join(f"{p}" + (f" (as {m})" if m != name else "") + f" @ {v}"
                                               for p, m, v in used) if used else "no project yet"))
-        out.append(f"- Track record: {track_line(record_rows(path, name))}")
         out.append("")
     text = "\n".join(out)
     with open(os.path.join(path, "CATALOG.md"), "w") as fh:
@@ -371,13 +398,15 @@ def catalog(path=None):
 
 README = """# Factory
 
-Role prompts, skills and MCPs for Horchestra teams. Every new team is staffed
+Role prompts, skills and orchestrator rules for Horchestra teams. Every new team is staffed
 from here (`horchestra-team hire ROLE --from-factory`), and every cycle's retro
 proposes improvements, which you accept (`horchestra-team factory accept "..."`)
 or reject (`horchestra-team factory reject`).
 
-Keep project facts out of here: they belong in the project's
-`.orchestra/roles/<role>/ROLE.local.md`.
+Only what is true in any project belongs here. If it names a path, a dataset, a
+login or a deliverable, it belongs in the project: facts in
+`.orchestra/roles/<role>/ROLE.local.md`; MCPs, write paths and permissions in
+team.toml. Rules for one project's orchestrator go in `orchestrator/<project>/`.
 """
 
 

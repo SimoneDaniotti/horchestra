@@ -27,7 +27,7 @@ def write(path, text):
 
 def seed_role(path, name="econ", **card):
     write(os.path.join(path, "roles", name, "ROLE.md"), f"You are the {name}. Codeword HERON.")
-    data = {"purpose": "verdict rows", "kind": "claude", "model": "opus", "writes": ["outputs/"],
+    data = {"purpose": "verdict rows", "kind": "claude", "model": "opus",
             "call_when": "results tables", "skills": ["deck-check"], **card}
     factory.write_role_toml(path, name, data)
 
@@ -61,11 +61,10 @@ class FactoryModuleTest(unittest.TestCase):
         factory.commit(self.path, "seed")
         dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "analyst")
         write(os.path.join(dest, "ROLE.local.md"), "Data is on /Volumes/ACASIS.")
-        card, ver = factory.install_role(self.path, "econ", dest)
-        self.assertEqual((card["model"], card["writes"]), ("opus", ["outputs/"]))
+        card, ver, notes = factory.install_role(self.path, "econ", dest)
+        self.assertEqual((card["model"], notes), ("opus", []))
         self.assertTrue(os.path.isfile(os.path.join(dest, ".claude", "skills", "deck-check", "SKILL.md")))
-        with open(os.path.join(dest, factory.MARKER)) as fh:
-            self.assertEqual(fh.read().strip(), f"econ@{ver}")
+        self.assertEqual(factory.read_marker(dest)["role"], f"econ@{ver}")
         self.assertTrue(os.path.isfile(os.path.join(dest, "ROLE.local.md")))  # project facts kept
 
     def test_install_refuses_a_project_role_of_its_own(self):
@@ -75,22 +74,74 @@ class FactoryModuleTest(unittest.TestCase):
         with self.assertRaises(factory.FactoryError):
             factory.install_role(self.path, "econ", dest)
 
-    def test_import_catalog_mcp_and_record(self):
-        folder = os.path.join(self.tmp, "proj", ".orchestra", "roles", "audit")
-        write(os.path.join(folder, "ROLE.md"), "Blind replication.")
-        factory.import_role(self.path, folder, "audit",
-                            {"role": "audit", "kind": "agy", "args": ["--model", "gemini"],
-                             "call_when": "finished results", "agy_allow": ["uv run"]}, "proj")
+    def test_an_upgrade_replaces_only_what_the_factory_brought(self):
+        skill = lambda base, name, text="v1": write(os.path.join(base, name, "SKILL.md"), text)  # noqa: E731
+        shared = os.path.join(self.path, "skills")
+        for name in ("deck-check", "stats", "ours"):
+            skill(shared, name)
+        seed_role(self.path, skills=["deck-check", "stats"])
+        write(os.path.join(self.path, "roles", "econ", "CLAUDE.md"), "general")
+        dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
+        own = os.path.join(dest, ".claude", "skills")
+        factory.install_role(self.path, "econ", dest)
+        skill(own, "project-only")
+        skill(own, "ours", "the project's version")
+        skill(shared, "deck-check", "v2")
+        seed_role(self.path, skills=["deck-check", "ours"])
+        os.remove(os.path.join(self.path, "roles", "econ", "CLAUDE.md"))
+        _, _, notes = factory.install_role(self.path, "econ", dest)
+        self.assertEqual(factory.skill_names(dest), ["deck-check", "ours", "project-only"])  # stats left the card
+        with open(os.path.join(own, "deck-check", "SKILL.md")) as fh:
+            self.assertEqual(fh.read(), "v2")
+        with open(os.path.join(own, "ours", "SKILL.md")) as fh:
+            self.assertEqual(fh.read(), "the project's version")
+        self.assertIn("kept the project's own skill ours", notes)
+        self.assertFalse(os.path.exists(os.path.join(dest, "CLAUDE.md")))
+        factory.install_role(self.path, "econ", dest)  # and again: the project's skills still stay
+        self.assertEqual(factory.skill_names(dest), ["deck-check", "ours", "project-only"])
+
+    def test_a_projects_own_claude_md_stays(self):
+        seed_role(self.path, skills=[])
+        dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
+        write(os.path.join(dest, "CLAUDE.md"), "project")
+        write(os.path.join(self.path, "roles", "econ", "CLAUDE.md"), "general")
+        factory.install_role(self.path, "econ", dest)
+        with open(os.path.join(dest, "CLAUDE.md")) as fh:
+            self.assertEqual(fh.read(), "project")
+
+    def test_a_card_with_project_settings_is_refused_not_ignored(self):
+        for key, value in (("writes", ["outputs/"]), ("mcps", ["zotero"]), ("agy_allow", ["uv run"])):
+            seed_role(self.path, skills=[])
+            with open(os.path.join(self.path, "roles", "econ", "role.toml"), "a") as fh:
+                fh.write(f"{key} = {json.dumps(value)}\n")
+            with self.assertRaisesRegex(factory.FactoryError, key):
+                factory.install_role(self.path, "econ", os.path.join(self.tmp, "proj", "econ"))
+
+    def test_import_shares_skills_and_leaves_project_settings_behind(self):
+        def project_role(name, skill_text):
+            folder = os.path.join(self.tmp, "proj", ".orchestra", "roles", name)
+            write(os.path.join(folder, "ROLE.md"), f"You are {name}.")
+            write(os.path.join(folder, ".claude", "skills", "stats", "SKILL.md"), skill_text)
+            return folder
+
+        member = {"role": "audit", "kind": "agy", "args": ["--model", "gemini"], "call_when": "finished results",
+                  "agy_allow": ["uv run"], "mcps": ["z"], "writes": ["out/"], "verifier": True}
+        for name, text in (("audit", "same"), ("econ", "same"), ("odd", "different")):
+            factory.import_role(self.path, project_role(name, text), name, member)
         card = factory.read_role(self.path, "audit")
-        self.assertEqual((card["kind"], card["model"], card["agy_allow"]), ("agy", "gemini", ["uv run"]))
-        factory.add_record(self.path, "audit", {"cycle": "001", "subtasks": 4, "verified_first_try": 3})
-        text = factory.catalog(self.path)
-        self.assertIn("## audit", text)
-        self.assertIn("1 cycle, 4 subtasks, 75% verified first try", text)
-        write(os.path.join(self.path, "mcps", "zotero.json"), json.dumps({"mcpServers": {"zotero": {"command": "z"}}}))
-        out = factory.mcp_config(self.path, ["zotero"], os.path.join(self.tmp, "m.json"))
-        with open(out) as fh:
-            self.assertEqual(json.load(fh), {"mcpServers": {"zotero": {"command": "z"}}})
+        self.assertEqual((card["kind"], card["model"], card["verifier"], card["skills"]),
+                         ("agy", "gemini", True, ["stats"]))
+        self.assertFalse(set(card) & set(factory.PROJECT_FIELDS))
+        self.assertEqual(os.listdir(os.path.join(self.path, "skills")).count("stats"), 1)
+        self.assertEqual(factory.skill_names(os.path.join(self.path, "roles", "econ")), [])
+        self.assertEqual(factory.skill_names(os.path.join(self.path, "roles", "odd")), ["stats"])
+        self.assertIn("## audit", factory.catalog(self.path))
+
+    def test_rules_are_the_general_ones_and_this_projects(self):
+        for name in ("checks.md", os.path.join("proj", "scans.md"), os.path.join("other", "theirs.md")):
+            write(os.path.join(self.path, "orchestrator", name), "rule")
+        found = [os.path.relpath(p, self.path) for p in factory.rules(self.path, "proj")]
+        self.assertEqual(found, ["orchestrator/checks.md", "orchestrator/proj/scans.md"])
 
 
 class WritesGuardTest(unittest.TestCase):
@@ -141,16 +192,47 @@ class FactoryJourneyTest(JourneyCase):
         self.hire("analyst", "first task", "--from-factory", "econ")
         member = self.member("analyst")
         self.assertTrue(member["factory"].startswith("econ@"))
-        self.assertEqual((member["args"], member["writes"], member["call_when"]),
-                         (["--model", "opus"], ["outputs/"], "results tables"))
+        self.assertEqual((member["args"], member["call_when"]), (["--model", "opus"], "results tables"))
         agent = self.agent_file("analyst")
         self.assertIn("Codeword HERON", agent)
         self.assertIn("## In this project", agent)
         self.assertIn("Data on /Volumes/X.", agent)
-        settings = [p for p in os.listdir(os.path.join(self.state, "settings")) if "analyst" in p]
-        with open(os.path.join(self.state, "settings", sorted(settings)[0])) as fh:
-            hooks = json.load(fh)["hooks"]["PreToolUse"]
-        self.assertTrue(any("writes_guard.py" in h["hooks"][0]["command"] for h in hooks))
+
+    def test_a_projects_limits_come_from_the_hire_and_reach_the_launch(self):
+        write(os.path.join(self.project, ".orchestra", "mcps", "zotero.json"),
+              json.dumps({"mcpServers": {"zotero": {"command": "z"}}}))
+        self.hire("econ", "first task", "--from-factory", "--writes", "outputs/", "--mcp", "zotero")
+        self.assertEqual((self.member("econ")["writes"], self.member("econ")["mcps"]), (["outputs/"], ["zotero"]))
+        launch = self.herdr.launches[-1]["args"]
+        with open(launch[launch.index("--mcp-config") + 1]) as fh:
+            self.assertEqual(json.load(fh), {"mcpServers": {"zotero": {"command": "z"}}})
+        with open(launch[launch.index("--settings") + 1]) as fh:
+            self.assertIn("writes_guard.py", fh.read())
+
+    def test_limits_that_cannot_hold_stop_the_hire(self):
+        for kind in ("agy", "codex"):
+            for flag, value in (("--writes", "outputs/"), ("--mcp", "zotero")):
+                self.assertIn("only work for Claude members",
+                              self.refused("hire", "x", "--kind", kind, "--task", "t", flag, value))
+        self.assertIn("cannot read", self.refused("hire", "x", "--task", "t", "--mcp", "missing"))
+        self.assertEqual(self.team_data()["member"], [])
+        self.assertEqual(self.herdr.launches, [])
+
+    def test_a_hand_edited_member_never_starts_without_its_limits(self):
+        with open(self.team_file, "a") as fh:
+            fh.write('\n[[member]]\nrole = "x"\nkind = "agy"\ntask = "t"\nwrites = ["outputs/"]\n')
+        self.assertIn("only work for Claude members", self.refused("sync"))
+        self.assertEqual(self.herdr.launches, [])
+
+    def test_an_upgrade_takes_the_new_card_and_keeps_the_projects_choices(self):
+        self.hire("econ", "t", "--from-factory", "--reporting", "only when done")
+        seed_role(self.factory, skills=[], model="sonnet", call_when="any table", reporting="daily",
+                  uses_skills=["tdd"])
+        factory.commit(self.factory, "new card")
+        self.ok("factory", "upgrade", "econ")
+        member = self.member("econ")
+        self.assertEqual((member["args"], member["call_when"], member["uses_skills"], member["reporting"]),
+                         (["--model", "sonnet"], "any table", ["tdd"], "only when done"))
 
     def test_proposals_wait_for_the_human_and_block_the_retro(self):
         self.hire("econ", "warm-up", "--from-factory")
@@ -169,8 +251,8 @@ class FactoryJourneyTest(JourneyCase):
         self.ok("assign", "econ", "--subtask", "1", "add row ids")
         task = tasks.load(self.project)["tasks"][-1]["id"]
         self.ok("done", str(task), "fixed", "--evidence", "ok", pane=self.pane_of("econ")["pane_id"])
-        out = self.ok("cycle", "verify", "1", "ok")  # light: the last verify closes the cycle
-        self.assertIn("track record updated in the factory for: econ", out)
+        self.ok("cycle", "verify", "1", "ok")  # light: the last verify closes the cycle
+        self.assertEqual(factory.dirty(self.factory), "")  # a cycle writes nothing to the factory
         # The retro proposes a factory change: an uncommitted edit.
         self.ok("retro", "start")
         with open(os.path.join(self.factory, "roles", "econ", "ROLE.md"), "a") as fh:
@@ -181,11 +263,8 @@ class FactoryJourneyTest(JourneyCase):
         self.ok("factory", "accept", "📝 docs: econ names row ids in errors", pane=self.human)
         self.assertFalse(factory.dirty(self.factory))
         self.ok("retro", "close")
-        rows = factory.record_rows(self.factory, "econ")
-        self.assertEqual((rows[0]["subtasks"], rows[0]["verified_first_try"], rows[0]["reopens"]), ("1", "0", "1"))
         log = subprocess.run(["git", "-C", self.factory, "log", "--format=%s"], capture_output=True, text=True).stdout
         self.assertIn("econ names row ids in errors", log)
-        self.assertIn("record cycle 001", log)
 
     def test_reject_sets_proposals_aside_and_upgrade_waits_for_the_cycle(self):
         self.hire("econ", "warm-up", "--from-factory")
@@ -225,7 +304,7 @@ class FactoryJourneyTest(JourneyCase):
         self.assertIn("orchestrator/", factory.dirty(self.factory))
         self.assertNotIn("roles/econ", factory.dirty(self.factory))
         self.ok("factory", "accept", "📝 docs: ask about file permissions", pane=self.human)
-        self.assertIn("factory notes for orchestrators", self.ok("flow"))
+        self.assertIn("factory rules for orchestrators", self.ok("flow"))
         self.assertIn("file-rewrites.md", self.ok("flow"))
 
     def test_init_from_a_project_seeds_its_roles(self):

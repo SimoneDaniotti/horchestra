@@ -948,10 +948,20 @@ def spawn_member(space, team, member, task=None):
     return pane
 
 
+def refuse_unenforced(member, kind=None):
+    """A member never starts without the limits and tools team.toml gives it."""
+    kind = kind or member["kind"]
+    lost = [key for key in ("writes", "mcps") if member.get(key)]
+    if lost and kind != "claude":
+        raise TeamError(f"{member['role']}: {' and '.join(lost)} only work for Claude members, and it is a {kind} "
+                        "member; drop them or use --kind claude")
+
+
 def member_args(space, member, profile):
     """Launch args for a member (before any resume args)."""
     args = [str(a) for a in member.get("args", [])]
     kind = member.get("kind") or space.team.get("default_kind", "claude")
+    refuse_unenforced(member, kind)
     # A worktree member's agent looks for its agent file in its own checkout.
     agent_root = worktree.path_for(space.root, member["role"]) if member.get("worktree") else None
     if kind == "agy":
@@ -975,9 +985,9 @@ def member_args(space, member, profile):
     mcp = None
     if member.get("mcps"):
         try:
-            mcp = factory.mcp_config(factory.root(), member["mcps"],
-                                     os.path.join(STATE_DIR, "settings", f"{key}-mcp.json"))
-        except factory.FactoryError as exc:
+            mcp = roles.mcp_config(space.root, member["mcps"],
+                                   os.path.join(STATE_DIR, "settings", f"{key}-mcp.json"))
+        except roles.RoleError as exc:
             raise TeamError(f"{member['role']}: {exc}") from exc
     try:
         launch = roles.claude_args(space.root, STATE_DIR, key, profile, context,
@@ -2053,9 +2063,9 @@ def flow_lines(space):
     problem = orchestrator_kit_problem(space, space.pane(ORCHESTRATOR))
     if problem:
         lines.insert(0, "skills kit: NOT loaded -> " + problem)
-    notes = factory_notes()
+    notes = factory.rules(factory.root(), os.path.basename(space.root))
     if notes:
-        lines.append("factory notes for orchestrators (read them now and follow them): " + ", ".join(notes))
+        lines.append("factory rules for orchestrators (read them now and follow them): " + ", ".join(notes))
     found = commit_skill(space.team)
     if found:
         lines.append(f"commits: everyone, you included, commits only through the `{found[0]}` skill; members "
@@ -2506,8 +2516,8 @@ def cmd_hire(args):
         if args.profile:
             raise TeamError("--from-factory sets the member's profile; drop --profile")
         try:
-            card, ver = factory.install_role(factory.root(), name,
-                                             os.path.join(roles.roles_root(space.root), args.role))
+            card, ver, notes = factory.install_role(factory.root(), name,
+                                                    os.path.join(roles.roles_root(space.root), args.role))
         except factory.FactoryError as exc:
             raise TeamError(str(exc)) from exc
         member["factory"] = f"{name}@{ver}"
@@ -2515,13 +2525,11 @@ def cmd_hire(args):
             member["kind"] = card["kind"]
         if not args.arg and card.get("model"):
             member["args"] = ["--model", card["model"]]
-        for key in ("verifier", "uses_skills", "only_skills", "deny_skills", "agy_allow", "writes", "mcps",
-                    "call_when", "handoff", "reporting"):
-            if card.get(key):
-                member[key] = card[key]
-        if card.get("_missing_skills"):
-            print(f"note: the factory has no skills/{', skills/'.join(card['_missing_skills'])}; "
-                  f"{args.role} starts without them")
+        factory.apply_card(member, card)
+        for note in notes:
+            print(f"note: {note}")
+        if card.get("needs"):
+            print(f"note: {name} needs from the project: {card['needs']}")
     if getattr(args, "verifier", False):
         member["verifier"] = True
     if args.reports_to:
@@ -2547,6 +2555,14 @@ def cmd_hire(args):
     for key, _ in ONBOARDING:
         if getattr(args, key, None):
             member[key] = getattr(args, key)
+    for flag, key in (("writes", "writes"), ("mcp", "mcps"), ("agy_allow", "agy_allow")):
+        if getattr(args, flag, None):
+            member[key] = getattr(args, flag)
+    refuse_unenforced(member)
+    try:
+        roles.read_mcps(space.root, member.get("mcps") or [])
+    except roles.RoleError as exc:
+        raise TeamError(str(exc)) from exc
     validate_entry(team, member, space.root, f"hire {args.role}")
     refresh_kit(team)
     load_profile(space, member)  # fail before touching team.toml
@@ -2790,13 +2806,6 @@ def cycle_transition(space, me, checked, route=None):
     hold_transcripts(space, state)  # safe from Claude's own cleanup until a retro has read them
     print(f"cycle {number:03d}: now in {state['phase']}" + (f" (plan frozen at {tag})" if tag else ""))
     if state["phase"] == "closed":
-        try:
-            recorded = record_track(space, state)
-        except factory.FactoryError as exc:
-            recorded = []
-            print(f"note: the factory's track record was not updated: {exc}")
-        if recorded:
-            print(f"track record updated in the factory for: {', '.join(recorded)}")
         close_explored(space, state)
     enter_phase(space, me, state)
     return state
@@ -2966,17 +2975,6 @@ def claude_cleanup_days():
     return value if isinstance(value, int) else 30
 
 
-def factory_notes():
-    """The factory's accepted rules for orchestrators: orchestrator/*.md paths."""
-    if not factory.exists():
-        return []
-    folder = os.path.join(factory.root(), "orchestrator")
-    try:
-        return [os.path.join(folder, n) for n in sorted(os.listdir(folder)) if n.endswith(".md")]
-    except OSError:
-        return []
-
-
 def factory_use(space, member, ref):
     """Keep the factory's index of which project uses which role, and commit just that."""
     if not factory.exists():
@@ -3004,37 +3002,6 @@ def factory_problems():
     return []
 
 
-def record_track(space, state):
-    """Add each factory role's results in this cycle to the factory's track record."""
-    if not factory.exists():
-        return []
-    reopened = {}
-    for v in state["verification"]:
-        if v["text"].startswith("REOPENED"):
-            reopened[v["n"]] = reopened.get(v["n"], 0) + 1
-    done = []
-    for member in space.team["member"]:
-        if not member.get("factory"):
-            continue
-        name, _, ver = member["factory"].partition("@")
-        owned = [s for s in state["subtasks"] if s["owner"] == member["role"]]
-        if not owned:
-            continue
-        factory.add_record(factory.root(), name, {
-            "date": tasks.stamp()[:10], "project": os.path.basename(space.root),
-            "cycle": f"{state['id']:03d}", "size": cycles.size(state), "version": ver,
-            "subtasks": len(owned), "verified_first_try": sum(1 for s in owned if not reopened.get(s["n"])),
-            "reopens": sum(reopened.get(s["n"], 0) for s in owned)})
-        done.append(name)
-    if done:
-        factory.catalog()
-        files = [os.path.join(factory.root(), "record", f"{n}.csv") for n in done]
-        factory.commit(factory.root(), f"📝 docs: record cycle {state['id']:03d} of "
-                                       f"{os.path.basename(space.root)} for {', '.join(done)}",
-                       files=files + [os.path.join(factory.root(), "CATALOG.md")])
-    return done
-
-
 def human_only(me, what):
     if me.get("agent"):
         raise TeamError(f"only the human {what}; run it in a plain terminal, not inside an agent")
@@ -3043,98 +3010,129 @@ def human_only(me, what):
 def cmd_factory(args):
     action = args.action or "show"
     path = factory.root()
-    try:
-        if action == "init":
-            human_only({"agent": _caller_is_agent()}, "creates the factory")
-            notes = factory.init(path, fetch=not args.no_fetch)
-            imported = []
-            if args.from_team:
-                team_file = os.path.abspath(os.path.expanduser(args.from_team))
-                source = load(team_file)
-                project_root = os.path.dirname(team_file)
-                for member in source["member"]:
-                    folder = os.path.join(roles.roles_root(project_root), member.get("profile") or member["role"])
-                    if os.path.isfile(os.path.join(folder, "ROLE.md")):
-                        factory.import_role(path, folder, member["role"], member,
-                                            os.path.basename(project_root))
-                        imported.append(member["role"])
-                if "tutor" in imported and os.path.isdir(os.path.join(path, "skills", "glitch-walk")):
-                    card = factory.read_role(path, "tutor")
-                    card["skills"] = list(dict.fromkeys((card.get("skills") or []) + ["glitch-walk"]))
-                    factory.write_role_toml(path, "tutor", card)
-            factory.catalog(path)
-            factory.commit(path, "🎉 chore: create the factory" + (f" from {', '.join(imported)}" if imported else ""))
-            print(f"factory created at {path}" + (f" with roles: {', '.join(imported)}" if imported else ""))
-            for note in notes:
-                print(note)
-            if imported:
-                print("next: have an agent move project-specific facts out of each ROLE.md (into the project's "
-                      "ROLE.local.md), then accept with `horchestra-team factory accept \"...\"`")
-            return
-        if not factory.exists(path):
-            raise TeamError(f"no factory at {path}: create it with `horchestra-team factory init "
-                            "[--from <team.toml>]`")
-        if action == "show":
-            print(f"factory: {path} @ {factory.version(path)}" + (" (uncommitted proposals)" if factory.dirty(path) else ""))
-            for name in factory.roles(path):
-                card = factory.read_role(path, name)
-                used = ", ".join(sorted({p for p, _, _ in factory.users(path, name)})) or "no project yet"
-                print(f"  {name:<14}{(card.get('purpose') or '')[:70]}")
-                print(f"  {'':<14}used by: {used} · {factory.track_line(factory.record_rows(path, name))}")
-            if not factory.roles(path):
-                print("  no roles yet: orchestrators propose them with `horchestra-team factory add ROLE`")
-        elif action == "catalog":
-            factory.catalog(path)
-            print(f"wrote {os.path.join(path, 'CATALOG.md')} (uncommitted)")
-        elif action == "add":
-            space, _ = resolve_space(args.file)
-            entry = space.entry(args.role)
-            if entry is None or entry.get("role") == ORCHESTRATOR:
-                raise TeamError(f"{args.role} is not a member")
-            folder = os.path.join(roles.roles_root(space.root), entry.get("profile") or entry["role"])
-            name = args.as_name or entry["role"]
-            factory.import_role(path, folder, name, entry, os.path.basename(space.root))
-            factory.catalog(path)
-            print(f"proposed roles/{name} in the factory (uncommitted); the human accepts or rejects it")
-        elif action in ("accept", "reject"):
-            human_only({"agent": _caller_is_agent()}, f"{action}s factory proposals")
-            if not factory.dirty(path):
-                print("nothing to " + action)
-                return
-            if action == "accept":
-                factory.catalog(path)
-                message = " ".join(args.message)
-                if not re.match(r"^\S+ \w+(\(.+\))?: ", message):
-                    message = "♻️ refactor: " + message
-                factory.commit(path, message)
-                print(f"accepted: {message}")
-            else:
-                only = [os.path.relpath(os.path.abspath(os.path.join(path, p)), path) if not os.path.isabs(p)
-                        else os.path.relpath(p, path) for p in (args.paths or [])]
-                if any(p.startswith("..") for p in only):
-                    raise TeamError("reject takes paths inside the factory")
-                factory.git(path, "stash", "push", "-u", "-m", f"horchestra: rejected proposals {tasks.stamp()}",
-                            *(["--"] + only if only else []))
-                left = factory.dirty(path)
-                print(f"rejected {', '.join(only) if only else 'all proposals'}; kept in `git -C {path} stash list`"
-                      + (f"; still pending:\n{left}" if left else ""))
-        elif action == "upgrade":
-            space, _ = resolve_space(args.file)
-            entry = space.entry(args.role)
-            if not entry or not entry.get("factory"):
-                raise TeamError(f"{args.role} was not hired from the factory")
-            state = active_cycle(space) if cycles_on(space.team) else None
-            if state and state["phase"] in ("implement", "verify"):
-                raise TeamError(f"cycle {state['id']:03d} is in {state['phase']}: upgrade between cycles, "
-                                "so a cycle runs on the versions it started with")
-            name = entry["factory"].partition("@")[0]
-            _, ver = factory.install_role(path, name, os.path.join(roles.roles_root(space.root), entry["role"]))
-            entry["factory"] = f"{name}@{ver}"
-            save(space.team_file, space.team)
-            factory_use(space, entry["role"], entry["factory"])
-            print(f"{entry['role']} now uses {name}@{ver}; `horchestra-team respawn {entry['role']}` applies it")
-    except factory.FactoryError as exc:
-        raise TeamError(str(exc)) from exc
+    if action != "init" and not factory.exists(path):
+        raise TeamError(f"no factory at {path}: the human creates it with `horchestra-team factory init "
+                        "[--from <team.toml>]` in a plain terminal")
+    actions = {"show": factory_show, "init": factory_init, "catalog": factory_catalog, "add": factory_add,
+               "accept": factory_accept, "reject": factory_reject, "upgrade": factory_upgrade}
+    actions[action](args, path)
+
+
+def factory_show(_args, path):
+    print(f"factory: {path} @ {factory.version(path)}" + (" (uncommitted proposals)" if factory.dirty(path) else ""))
+    for name in factory.roles(path):
+        card = factory.read_role(path, name)
+        used = ", ".join(sorted({p for p, _, _ in factory.users(path, name)})) or "no project yet"
+        print(f"  {name:<14}{(card.get('purpose') or '')[:70]}")
+        print(f"  {'':<14}used by: {used}")
+    if not factory.roles(path):
+        print("  no roles yet: orchestrators propose them with `horchestra-team factory add ROLE`")
+
+
+def factory_init(args, path):
+    human_only({"agent": _caller_is_agent()}, "creates the factory")
+    notes = factory.init(path, fetch=not args.no_fetch)
+    imported = []
+    if args.from_team:
+        team_file = os.path.abspath(os.path.expanduser(args.from_team))
+        root = os.path.dirname(team_file)
+        for member in load(team_file)["member"]:
+            folder = os.path.join(roles.roles_root(root), member.get("profile") or member["role"])
+            if os.path.isfile(os.path.join(folder, "ROLE.md")):
+                factory.import_role(path, folder, member["role"], member)
+                imported.append(member["role"])
+        if "tutor" in imported and os.path.isdir(os.path.join(path, "skills", "glitch-walk")):
+            card = factory.read_role(path, "tutor")
+            card["skills"] = list(dict.fromkeys((card.get("skills") or []) + ["glitch-walk"]))
+            factory.write_role_toml(path, "tutor", card)
+    factory.catalog(path)
+    factory.commit(path, "🎉 chore: create the factory" + (f" from {', '.join(imported)}" if imported else ""))
+    print(f"factory created at {path}" + (f" with roles: {', '.join(imported)}" if imported else ""))
+    for note in notes:
+        print(note)
+    if imported:
+        print("next: have an agent move project-specific facts out of each ROLE.md (into the project's "
+              "ROLE.local.md), then accept with `horchestra-team factory accept \"...\"`")
+
+
+def factory_catalog(_args, path):
+    factory.catalog(path)
+    print(f"wrote {os.path.join(path, 'CATALOG.md')} (uncommitted)")
+
+
+def factory_add(args, path):
+    space, _ = resolve_space(args.file)
+    entry = space.entry(args.role)
+    if entry is None or entry.get("role") is None:
+        raise TeamError(f"{args.role} is not a member")
+    folder = os.path.join(roles.roles_root(space.root), entry.get("profile") or entry["role"])
+    name = args.as_name or entry["role"]
+    factory.import_role(path, folder, name, entry)
+    factory.catalog(path)
+    print(f"proposed roles/{name} in the factory (uncommitted); the human accepts or rejects it")
+    left = [key for key in factory.PROJECT_FIELDS if entry.get(key)]
+    if left:
+        print(f"note: {', '.join(left)} stay in this project's {TEAM_FILE}")
+
+
+def factory_accept(args, path):
+    human_only({"agent": _caller_is_agent()}, "accepts factory proposals")
+    if not factory.dirty(path):
+        print("nothing to accept")
+        return
+    factory.catalog(path)
+    message = " ".join(args.message)
+    if not re.match(r"^\S+ \w+(\(.+\))?: ", message):
+        message = "♻️ refactor: " + message
+    factory.commit(path, message)
+    print(f"accepted: {message}")
+
+
+def factory_reject(args, path):
+    human_only({"agent": _caller_is_agent()}, "rejects factory proposals")
+    if not factory.dirty(path):
+        print("nothing to reject")
+        return
+    only = [os.path.relpath(os.path.abspath(os.path.join(path, p)), path) if not os.path.isabs(p)
+            else os.path.relpath(p, path) for p in (args.paths or [])]
+    if any(p.startswith("..") for p in only):
+        raise TeamError("reject takes paths inside the factory")
+    factory.git(path, "stash", "push", "-u", "-m", f"horchestra: rejected proposals {tasks.stamp()}",
+                *(["--"] + only if only else []))
+    left = factory.dirty(path)
+    print(f"rejected {', '.join(only) if only else 'all proposals'}; kept in `git -C {path} stash list`"
+          + (f"; still pending:\n{left}" if left else ""))
+
+
+def factory_upgrade(args, path):
+    """Move a member to the factory's current role; what the project changed or added stays."""
+    space, _ = resolve_space(args.file)
+    entry = space.entry(args.role)
+    if not entry or not entry.get("factory"):
+        raise TeamError(f"{args.role} was not hired from the factory")
+    state = active_cycle(space) if cycles_on(space.team) else None
+    if state and state["phase"] in ("implement", "verify"):
+        raise TeamError(f"cycle {state['id']:03d} is in {state['phase']}: upgrade between cycles, "
+                        "so a cycle runs on the versions it started with")
+    name = entry["factory"].partition("@")[0]
+    dest = os.path.join(roles.roles_root(space.root), entry["role"])
+    before = factory.read_marker(dest).get("card") or {}
+    card, ver, notes = factory.install_role(path, name, dest)
+    factory.apply_card(entry, card, before)
+    if card.get("model") != before.get("model"):
+        own = entry.get("args") or []
+        if own == (["--model", before["model"]] if before.get("model") else []):
+            entry["args"] = ["--model", card["model"]] if card.get("model") else []
+        else:
+            notes.append(f"the card's model is now {card.get('model') or 'not set'}; this project's args stay {own}")
+    if card.get("kind") and card["kind"] != entry.get("kind"):
+        notes.append(f"the card's kind is now {card['kind']}; fire and re-hire {entry['role']} to change it")
+    entry["factory"] = f"{name}@{ver}"
+    save(space.team_file, space.team)
+    factory_use(space, entry["role"], entry["factory"])
+    for note in notes:
+        print(f"note: {note}")
+    print(f"{entry['role']} now uses {name}@{ver}; `horchestra-team respawn {entry['role']}` applies it")
 
 
 def _caller_is_agent():
@@ -4235,9 +4233,12 @@ def main(argv=None):
     hire.add_argument("--cwd", help="working dir relative to team.toml")
     hire.add_argument("--from-factory", nargs="?", const=True, metavar="FACTORY_ROLE",
                       help="staff from the factory's role (default: the same name); its card sets kind, "
-                           "model, skills, MCPs, writes and the working agreement")
+                           "model, skills and the working agreement")
     hire.add_argument("--worktree", action="store_true",
                       help="give the member its own git worktree and branch (merged with `merge`)")
+    hire.add_argument("--writes", action="append", help="path a Claude member may edit; nothing else (repeatable)")
+    hire.add_argument("--mcp", action="append", help="MCP from .orchestra/mcps/<name>.json, for a Claude member (repeatable)")
+    hire.add_argument("--agy-allow", action="append", help="command prefix an Antigravity member runs without asking (repeatable)")
     hire.add_argument("--verifier", action="store_true",
                       help="it checks others' work: gets the prove-checks skill (implied when the role is named verifier)")
     hire.add_argument("--arg", action="append", help="extra agent CLI arg (repeatable)")
@@ -4271,7 +4272,7 @@ def main(argv=None):
         finish.set_defaults(func=cmd_finish)
     factory_p = sub.add_parser("factory", help="the home repo of role prompts, skills and MCPs teams are staffed from")
     factory_sub = factory_p.add_subparsers(dest="action")
-    factory_sub.add_parser("show", help="roles in the factory and their track record")
+    factory_sub.add_parser("show", help="roles in the factory and who uses them")
     finit = factory_sub.add_parser("init", help="create the factory (human), optionally from a project's roles")
     finit.add_argument("--from", dest="from_team", help="a project's team.toml whose roles seed the factory")
     finit.add_argument("--no-fetch", action="store_true", help="do not download glitch-walk")

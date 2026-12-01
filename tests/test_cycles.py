@@ -350,13 +350,6 @@ class CycleJourneyTest(JourneyCase):
         self.to_verify()
         self.assertIn("99", self.refused("cycle", "verify", "99", "ok"))
 
-    def test_a_factory_problem_does_not_stop_a_cycle_from_closing(self):
-        self.to_verify()
-        with mock.patch.object(team, "record_track", side_effect=team.factory.FactoryError("no git")):
-            out = self.ok("cycle", "verify", "1", "ok")
-        self.assertIn("track record was not updated", out)
-        self.assertEqual(self.cyc()["phase"], "closed")
-
     def test_conversations_are_held_until_the_retro_and_released_at_close(self):
         import team
         econ_session = self.member("econ")["session"]
