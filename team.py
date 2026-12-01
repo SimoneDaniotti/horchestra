@@ -56,14 +56,6 @@ LEGACY_STATE_DIR = os.path.expanduser("~/.local/state/herdr-agent-map")
 # claude-mem (github.com/thedotmack/claude-mem): optional memory across
 # sessions, for the orchestrator only. Each orchestrator's human chooses once
 # ([orchestrator] memory = "on" | "off"); members never load it.
-# SessionStart sources after which the orchestrator lists its skills and MCPs.
-INVENTORY_SOURCES = "startup|resume|compact|clear"
-INVENTORY_NOTE = (
-    "[horchestra] This session just started, resumed or was compacted. Begin your next "
-    "reply with your inventory for the human: every skill you can use (name and a few "
-    "words, grouped by where it comes from) and every MCP server (connected or failed, "
-    "and what it is for). Keep it to one short list, then carry on."
-)
 # Members' PreToolUse hook blocking git push, reset --hard and the like.
 GUARD_COMMAND = "python3 " + shlex.quote(os.path.join(PLUGIN_ROOT, "guard.py"))
 ANSWER_WAIT = 30.0  # seconds for Claude Code to write an answer to the transcript
@@ -103,6 +95,7 @@ STATE_DIR = _state_dir()
 AGY_CONVERSATIONS = os.path.expanduser("~/.gemini/antigravity-cli/conversations")
 REGISTRY = os.path.join(STATE_DIR, "teams.json")
 TERMINALS = os.path.join(STATE_DIR, "terminals.json")
+PROMPTS_DIR = os.path.join(STATE_DIR, "prompts")  # system prompts the map opened in the viewer
 
 
 def agent_file():
@@ -1045,11 +1038,9 @@ def refresh_kit(team, log=print):
 
 
 def orchestrator_settings(space, team):
-    """--settings args for the orchestrator: the inventory and gate question hooks, plus claude-mem on or off."""
+    """--settings args for the orchestrator: the gate question hook, plus claude-mem on or off."""
     settings = {"promptSuggestionEnabled": False,  # never send a guessed prompt as the human's
-                "hooks": {"SessionStart": [{"matcher": INVENTORY_SOURCES, "hooks": [
-                    {"type": "command", "command": f"printf '%s\\n' '{INVENTORY_NOTE}'"}]}],
-                          "PostToolUse": [{"matcher": gate_question.TOOL, "hooks": [
+                "hooks": {"PostToolUse": [{"matcher": gate_question.TOOL, "hooks": [
                     {"type": "command", "command": GATE_COMMAND, "timeout": 60}]}]}}
     plugins = memory_plugins(team["orchestrator"].get("memory") == "on")
     if plugins:
@@ -2429,6 +2420,8 @@ def view_target(space, words):
             return member_dir(space, role), None, f"{role}'s " + (
                 "worktree" if (space.entry(role) or {}).get("worktree") else "folder")
         target = words[0]
+        if os.path.dirname(target) == PROMPTS_DIR and os.path.isfile(target):
+            return PROMPTS_DIR, os.path.basename(target), "the system prompt"
         path = target.split(":", 1)[0]
         if os.path.isabs(path):
             path = os.path.relpath(path, space.root)

@@ -77,6 +77,7 @@ class Canvas:
         self.rows = []
         # [(child key, [(y, x), ...])]: each parent->child edge, parent end first.
         self.edges = []
+        self.buttons = {}  # node key -> (y, x0, x1): its INFO_BUTTON
 
     def ensure(self, y):
         while len(self.rows) <= y:
@@ -130,6 +131,15 @@ def shown_detail(node):
     if node.kind == "space":
         return node.detail, "dim"
     return "", None
+
+
+INFO_BUTTON = "[+]"  # opens what the agent runs with
+
+
+def _info_button(canvas, node, y, x):
+    if node.kind != "space":
+        canvas.put(y, x, INFO_BUTTON, "accent")
+        canvas.buttons[node.key] = (y, x, x + len(INFO_BUTTON) - 1)
 
 
 def _border_style(node):
@@ -186,6 +196,7 @@ def _card(canvas, node, y, x, w):
     style = _border_style(node)
     inner = w - 2
     canvas.put(y, x, "╭" + "─" * inner + "╮", style)
+    _info_button(canvas, node, y, x + w - 5)
     # Line 1: icon + name on the left, status on the right.
     glyph, word = STATUS[node.status]
     right = f"{glyph} {word}" if inner >= 20 else glyph
@@ -325,6 +336,7 @@ def _graph_box(canvas, node, y, x, w):
     style = _border_style(node)
     inner = w - 2
     canvas.put(y, x, "╭" + "─" * inner + "╮", style)
+    _info_button(canvas, node, y, x + w - 4)
     icon, icon_style = node.icon
     name = _fit(node.name, inner - 4)
     label_x = x + 1 + (inner - len(name) - 2) // 2

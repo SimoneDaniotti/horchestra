@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import activity  # noqa: E402
 import board  # noqa: E402
 import herdr_client as hc  # noqa: E402
+import skillset  # noqa: E402
 import views  # noqa: E402
 
 POLL_SECONDS = 3.0
@@ -196,6 +197,7 @@ def help_lines(overview):
         ("click, wheel", "select / move"),
         ("Space", "fold / unfold"),
         ("v", "cycle views"),
+        ("e", "what the agent runs with: system prompt, skills, MCPs (or click its [+])"),
         ("i", "details box: show / hide"),
         ("t", "activity plot: show / hide"),
         ("o", "tasks: show the list and move in it (Esc hides)"),
@@ -327,6 +329,10 @@ class App:
         self.confirm = 0.0  # when `y` was first pressed
         self.cycle_phase = None  # selected phase box ("phase:<name>") in the cycle graph
         self.cycle_sub = False  # Enter on a phase: arrows move through its subtasks
+        self.listings = {}  # (pane_id, session) -> skillset.Listing
+        self.skills_of = None  # the agent whose skills panel is open
+        self.skills_all = False  # the panel also lists what everyone has
+        self.skills_top = 0
         self.code_dir = CODE_DIR
         self.code = code_stamp(self.code_dir)  # the code this process runs
         self.code_new = None  # a changed stamp seen once: restart if it holds
@@ -383,8 +389,145 @@ class App:
             self.activity.update(self.panes)
         except (OSError, ValueError, TypeError):
             pass  # the plot is a nicety; never let it take the map down
+        try:
+            self.update_listings()
+        except (OSError, ValueError, TypeError):
+            pass  # same: the skills panel must not take the map down
         self.messages.pop(self.selected, None)  # refetch the selected agent's output
         self.rebuild()
+
+    def update_listings(self):
+        """Follow the skills and MCP servers each Claude agent's transcript records."""
+        live = {}
+        for pane in self.panes:
+            ref = self.activity.session_of.get(pane.get("pane_id"))
+            src = self.activity.sources.get(ref) if ref and pane.get("agent") == "claude" else None
+            if ref and ref[0] == "claude" and src and src["main"]:
+                key = (pane["pane_id"], ref[1])
+                live[key] = self.listings.get(key) or skillset.Listing(src["main"])
+                live[key].poll()
+        self.listings = live
+
+    def listing(self, pane_id):
+        return next((l for (pane, _), l in self.listings.items() if pane == pane_id), None)
+
+    def about_lines(self, w):
+        """The panel's first lines: what runs, where, and what it is told."""
+        node, pane, have = self.node(self.skills_of), self.raw.get(self.skills_of, {}), self.listing(self.skills_of)
+        out = [(" · ".join(p for p in (node.kind if node else "", have.model if have else "",
+                                       node.status if node else "") if p), "dim")]
+        cwd = pane.get("foreground_cwd") or pane.get("cwd") or ""
+        if cwd:
+            cwd = cwd.replace(os.path.expanduser("~"), "~", 1)
+            out.append((cwd if len(cwd) <= w - 2 else "…" + cwd[-(w - 3):], "dim"))
+        text, files = self.prompt_of(self.skills_of)
+        if text:
+            count = f"{len(text.splitlines())} lines"
+            out.append((f"SYSTEM PROMPT{count:>{max(len(count) + 1, w - 17)}} ▸", "prompt"))
+            out += [(" + " + os.path.basename(path), None) for path, _ in files]
+        else:
+            out.append(("system prompt not recorded", "dim"))
+        return out
+
+    def prompt_of(self, key):
+        """(system prompt, [(path, text)]) of an agent: as recorded, else as Horchestra wrote it."""
+        have = self.listing(key)
+        if have and have.prompt:
+            return have.prompt, have.files
+        pane = self.raw.get(key, {})
+        role, cwd = tokens_of(pane).get(hc.TOKEN_ROLE, ""), pane.get("cwd") or self.board.root or ""
+        if not role or not cwd:
+            return "", []
+        name = skillset.roles.agent_name(role)
+        paths = [os.path.join(cwd, ".agents", "agents", name, "agent.md"),
+                 os.path.join(cwd, ".claude", "agents", name + ".md")]
+        for path in paths[::1 if pane.get("agent") == "agy" else -1]:
+            try:
+                with open(path) as fh:
+                    return fh.read(), []
+            except OSError:
+                continue
+        return "", []
+
+    def view_prompt(self):
+        """Open the agent's system prompt and instruction files in the file viewer."""
+        node, (text, files) = self.node(self.skills_of), self.prompt_of(self.skills_of)
+        if not text or node is None:
+            self.flash("no system prompt recorded")
+            return
+        try:
+            import team
+            os.makedirs(team.PROMPTS_DIR, exist_ok=True)
+            path = os.path.join(team.PROMPTS_DIR, re.sub(r"[^A-Za-z0-9_-]+", "-", f"{node.name}-{node.key}") + ".md")
+            with open(path, "w") as fh:
+                fh.write(skillset.prompt_document(node.name, text, files))
+        except OSError as exc:
+            self.flash(f"system prompt: {exc}")
+            return
+        self.view([path, "--heading", skillset.PROMPT_HEADING])
+
+    def skill_lines(self, w):
+        """The panel of the agent `skills_of`: [(text, style)]."""
+        pane = self.raw.get(self.skills_of, {})
+        role = tokens_of(pane).get(hc.TOKEN_ROLE, "")
+        have = self.listing(self.skills_of)
+        others = [l.skills for (key, _), l in self.listings.items()
+                  if key != self.skills_of and l.skills is not None]
+        root = self.board.root or pane.get("foreground_cwd") or pane.get("cwd") or ""
+        given = assigned_skills(root, role)
+        if have is None or have.skills is None:
+            names = list(dict.fromkeys(given["own"] + given["uses"] + given["kit"]))
+            found = skillset.groups(names, kit=names, typed=given["typed"], denied=given["denied"])
+            return skillset.lines(found, have.servers() if have else [], True, self.skills_all, w - 2)
+        # The kit counts only when the session loaded it (it may be older than the kit).
+        loaded = [n for n in given["kit"] if n in have.skills]
+        found = skillset.groups(
+            have.skills, others, loaded, given["typed"] if loaded else (), given["own"],
+            skillset.on_disk(os.path.join(root, ".claude", "skills")) if root else (),
+            skillset.on_disk(os.path.join(skillset.roles.claude_config_dir(), "skills")), given["denied"])
+        return skillset.lines(found, have.servers(), False, self.skills_all, w - 2)
+
+    def open_skills(self):
+        node = self.node(self.selected)
+        if node is None or node.key.startswith("ws:"):
+            self.flash("select an agent first")
+            return
+        self.skills_of, self.skills_all, self.skills_top = node.key, False, 0
+
+    def draw_skills(self, top, bottom, w):
+        node = self.node(self.skills_of)
+        self.put(top, 1, node.name if node else "", self.styles["accent"] | curses.A_BOLD)
+        rows = [(part, style) for text, style in self.about_lines(w) + self.skill_lines(w)
+                for part in (wrap(text, w - 2, 3) if len(text) > w - 2 else [text])]
+        room = max(1, bottom - top - 2)
+        self.skills_top = max(0, min(self.skills_top, len(rows) - room))
+        for i, (text, style) in enumerate(rows[self.skills_top:self.skills_top + room]):
+            attr = self.styles["accent" if style in ("fold", "prompt") else style] if style else 0
+            self.put(top + 1 + i, 1, text, attr)
+            if style in ("fold", "prompt"):
+                self.hits.append((top + 1 + i, top + 1 + i, 0, w - 1, "skills:" + style))
+        more = " · ↑↓ more" if len(rows) > room else ""
+        self.put(bottom - 1, 1, "Esc back · p prompt · Enter all" + more, self.styles["dim"])
+
+    def handle_skills(self, key):
+        """Keys while the skills panel is open; False for the ones it leaves alone."""
+        if key in (27, ord("e"), ord("q")):
+            self.skills_of = None
+        elif key == ord("p"):
+            self.view_prompt()
+        elif key in (curses.KEY_ENTER, 10, 13, ord(" ")):
+            self.skills_all = not self.skills_all
+        elif key in (curses.KEY_UP, ord("w"), ord("k")):
+            self.skills_top -= 1  # drawing keeps it in range
+        elif key in (curses.KEY_DOWN, ord("s"), ord("j")):
+            self.skills_top += 1
+        elif key == curses.KEY_MOUSE:
+            self.on_mouse()
+        elif key == curses.KEY_RESIZE:
+            self.sync_size()
+        elif key in (ord("?"), ord("r")):
+            return False
+        return True
 
     def collect_signals(self, now=None):
         """Turn new report/message signals on panes into short-lived flows."""
@@ -439,7 +582,10 @@ class App:
                 blocked.setdefault(t.get("role", "").lower(), []).append(t["id"])
         for node in self.order:
             ids = blocked.get(tokens_of(self.raw.get(node.key, {})).get(hc.TOKEN_ROLE, "").lower())
-            node.alert = ("blocked " + " ".join(f"#{n}" for n in ids)) if ids else ""
+            have = self.listing(node.key)
+            failed = have.failures() if have else []
+            node.alert = ("blocked " + " ".join(f"#{n}" for n in ids)) if ids else \
+                ("MCP failed: " + ", ".join(failed)) if failed else ""
 
     def node(self, key):
         return next((n for n in self.order if n.key == key), None)
@@ -551,7 +697,13 @@ class App:
         self.hits = []
         self.animating = False
 
-        if self.show_help:
+        if self.skills_of and not self.node(self.skills_of):
+            self.skills_of = None  # that agent is gone
+        panel = self.skills_of and not self.show_help and not self.error
+        if panel:
+            details = plot = board_h = 0
+            self.draw_skills(top, h - footer, w)
+        elif self.show_help:
             details = 0
             self.draw_help(top, h - footer, w)
         elif self.error:
@@ -612,6 +764,10 @@ class App:
             cy = self.scroll_y + row
             for x, text, style in canvas.runs(cy, self.scroll_x, self.scroll_x + w):
                 self.put(top + row, x - self.scroll_x, text, self.styles.get(style, 0))
+        for key, (y, x0, x1) in canvas.buttons.items():  # before the cards: the first hit wins
+            if 0 <= y - self.scroll_y < view_h:
+                self.hits.append((top + y - self.scroll_y, top + y - self.scroll_y,
+                                  x0 - self.scroll_x, x1 - self.scroll_x, "info:" + key))
         for key, (y0, y1, x0, x1) in boxes.items():
             self.hits.append((top + y0 - self.scroll_y, top + y1 - self.scroll_y,
                               x0 - self.scroll_x, x1 - self.scroll_x, key))
@@ -931,13 +1087,14 @@ class App:
                 return [role]
         return []
 
-    def view(self):
+    def view(self, what=None):
         """`f`: open herdr-file-viewer on the selection (diffs of what changed)."""
         if not self.board.team_file:
             self.flash("no team in this space")
             return
         try:
-            proc = subprocess.run([sys.executable, TEAM, "--file", self.board.team_file, "view", *self.view_args()],
+            proc = subprocess.run([sys.executable, TEAM, "--file", self.board.team_file, "view",
+                                   *(self.view_args() if what is None else what)],
                                   capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired) as exc:
             self.flash(f"file viewer: {exc}")
@@ -968,16 +1125,28 @@ class App:
             _, mx, my, _, bstate = curses.getmouse()
         except curses.error:
             return
-        if bstate & getattr(curses, "BUTTON4_PRESSED", 0):
-            self.move(-1)
-            return
-        if bstate & getattr(curses, "BUTTON5_PRESSED", 0):
-            self.move(1)
-            return
+        for button, step in (("BUTTON4_PRESSED", -1), ("BUTTON5_PRESSED", 1)):
+            if bstate & getattr(curses, button, 0):
+                if self.skills_of:
+                    self.skills_top += step
+                else:
+                    self.move(step)
+                return
         if not bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
             return
         key = next((k for y0, y1, x0, x1, k in self.hits if y0 <= my <= y1 and x0 <= mx <= x1), None)
-        if key is None:
+        if key == "skills:fold":
+            self.skills_all = not self.skills_all
+            return
+        if key == "skills:prompt":
+            self.view_prompt()
+            return
+        if key is None or self.skills_of:
+            return
+        if key.startswith("info:"):
+            self.focus = "map"
+            self.select(key[5:])
+            self.open_skills()
             return
         now = time.monotonic()
         repeat = self.last_click[1] == key and now - self.last_click[0] < 0.4
@@ -1018,6 +1187,8 @@ class App:
     def handle(self, key):
         if self.show_help and key in (ord("?"), ord("q"), 27):
             self.show_help = False
+            return True
+        if self.skills_of and not self.show_help and self.handle_skills(key):
             return True
         if key == ord("?"):
             self.show_help = True
@@ -1086,6 +1257,8 @@ class App:
         elif key == ord("v"):
             self.mode = MODES[(MODES.index(self.mode) + 1) % len(MODES)]
             self.scroll_x = self.scroll_y = 0
+        elif key == ord("e"):
+            self.open_skills()
         elif key == ord("i"):
             self.show_details = not self.show_details
         elif key == ord("t"):
@@ -1165,6 +1338,31 @@ class App:
             elif time.monotonic() - self.last_refresh >= POLL_SECONDS:
                 self.refresh()
                 self.draw()
+
+
+def assigned_skills(root, role):
+    """What Horchestra gives `role`: its kit and profile skills, and the ones it is denied."""
+    out = {"kit": [], "typed": [], "own": [], "uses": [], "denied": []}
+    if not role or not root:
+        return out
+    try:
+        import kit
+        import roles
+        import team
+        data = team.load(os.path.join(root, board.TEAM_FILE))
+        audience = "orchestrator" if role == team.ORCHESTRATOR else "member"
+        if team.kit_dirs(data, audience):
+            base = kit.skills_dir(team.STATE_DIR, audience)
+            for name in kit.names(team.STATE_DIR, audience):
+                typed = skillset.typed_only(os.path.join(base, name))
+                out["typed" if typed else "kit"].append(name)
+        member = next((m for m in data.get("member", []) if m.get("role") == role), None)
+        if member:
+            profile = roles.load(root, data, member, extra_skills=out["kit"])
+            out.update(own=profile.own_skills, uses=profile.allowed, denied=profile.all_denied)
+    except Exception:  # a broken team.toml or role must not take the map down
+        pass
+    return out
 
 
 def cycles_size(state):

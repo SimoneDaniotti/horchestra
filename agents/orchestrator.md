@@ -26,9 +26,8 @@ agent names, and the human's agent map in sync.
    restarts an agent or sends it anything.
 3. Run `horchestra-team status` and give the human a short summary of the team,
    then ask what to work on (unless they already told you).
-   Begin that first reply with your inventory: your skills (name and a few
-   words, grouped by source) and your MCP servers (connected or failed).
-   Do the same at the top of your first reply after a compaction.
+   Do not list your skills or MCP servers: the agent map shows them (`e` on
+   an agent). Mention one only when something you need is missing or failed.
 4. Run `horchestra-team memory`. If it says "not chosen yet", ask the human
    the memory question below.
 5. Run `horchestra-team flow` and offer what it marks with `->` (see "When
@@ -139,7 +138,7 @@ Rules:
   and earlier conversations of a respawned member) at each phase change and
   keeps the copies until a retro has read them. `cycle sessions` lists one
   cycle's; `retro sessions` lists those of every cycle in the retro.
-- `horchestra-team flow` (and so your start-of-session inventory) prints
+- `horchestra-team flow` prints
   the cycle's phase and what its gate still needs. Check it after every
   compaction.
 

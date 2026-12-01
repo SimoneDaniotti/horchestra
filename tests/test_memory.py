@@ -28,20 +28,10 @@ class MemoryCase(JourneyCase):
         return self.herdr.launches_of(pane)[-1]
 
 
-class InventoryHookTest(MemoryCase):
-    def test_orchestrator_lists_its_skills_and_mcps_after_start_resume_and_compaction(self):
-        import subprocess
+class InventoryTest(MemoryCase):
+    def test_nobody_is_told_to_print_skills(self):  # the map's `e` panel shows them
         self.init_team()
-        hooks = self.orchestrator_settings()["hooks"]["SessionStart"]
-        self.assertEqual(hooks[0]["matcher"], "startup|resume|compact|clear")
-        out = subprocess.run(hooks[0]["hooks"][0]["command"], shell=True, capture_output=True, text=True).stdout
-        self.assertEqual(out, team.INVENTORY_NOTE + "\n")
-
-    def test_members_do_not_get_it(self):
-        self.init_team()
-        fe = self.hire("fe", "frontend")
-        hooks = (self.settings_of(self.last_launch(fe)) or {}).get("hooks", {})
-        self.assertNotIn("SessionStart", hooks)
+        self.assertNotIn("SessionStart", self.orchestrator_settings()["hooks"])
 
 
 class MemoryChoiceTest(MemoryCase):
