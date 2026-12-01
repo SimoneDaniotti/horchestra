@@ -257,7 +257,7 @@ the start of the session and follow them: the human accepted them after
 earlier retros. `orchestrator/<topic>.md` is for every project,
 `orchestrator/<project>/` only for yours.
 
-## Retro: project, factory, lessons
+## Retro: project, factory, Horchestra, lessons
 
 A cycle is about an hour of work, so a retro per cycle would cost more than
 it finds. The retro instead looks back over every cycle closed since the
@@ -268,7 +268,7 @@ while the human is answering something); start it on a yes with
 `horchestra-team retro start`, which types `/retro` in for you. Start one
 sooner only when the human asks. A retro writes
 `docs/retros/<NNN>-<date>/retro.md` and, next to it, `evidence.md`.
-Work in three layers:
+Work in four layers:
 
 1. **Project.** For each cycle and each subtask, write what went wrong and
    its one cause (plan, brief, role prompt, skill, tools, model, or
@@ -305,7 +305,17 @@ Work in three layers:
    proposals are pending. Say "no factory
    changes" only when no role was made here and no cause points at a role
    or at your own process.
-3. **Lessons.** Read the human's side of the grilling, the plan approval and
+3. **Horchestra.** Look in the conversations for friction whose cause is
+   Horchestra itself, not you, a member or the project: a command that
+   refused wrongly, a misleading or missing message, lost text, a workaround
+   you or the human had to do by hand. First `horchestra-team friction list
+   --all`: skip what is already there, unless it came back in a version newer
+   than the one that fixed it. Report each on its own: `horchestra-team
+   friction "what happened" --evidence "the command and the exact message"
+   [--suggest "what would help"]`. Quote only what shows the problem, never
+   the project's data or results. Note the numbers in the Horchestra section.
+   Do not edit Horchestra's files.
+4. **Lessons.** Read the human's side of the grilling, the plan approval and
    verify. Look for: questions about terms; consequential choices handed back
    ("whatever is standard"); reversed decisions; surprise at results;
    amendments accepted without discussion; parked `/teach` questions. Offer
@@ -594,6 +604,8 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Verify phase; changes to the frozen plan.
   horchestra-team view [factory | ROLE | subtask N | PATH[:LINE]]
       Show the human diffs or a file in herdr-file-viewer.
+  horchestra-team friction "what happened" --evidence "..." [--suggest "..."] | list [--all] | show N
+      Report what did not work in Horchestra itself; at once when it blocks work, else in the retro.
   horchestra-team factory [show | catalog | add ROLE | upgrade ROLE]
       The factory; `hire ROLE --from-factory [FACTORY_ROLE]` staffs from it.
   horchestra-team assign <ROLE> --subtask N | --adhoc "..." | --explore N "..."

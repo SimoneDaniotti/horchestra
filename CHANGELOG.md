@@ -80,6 +80,8 @@
 - `horchestra-team up` is the only way to start an orchestrator. `claude --agent
   orchestrator`, which started one without its kit and hooks, is gone: setup
   removes its agent file, and the map no longer suggests it.
+- `horchestra-team friction` records what did not work in Horchestra itself, from
+  any project, in a private folder; the retro has a layer for it.
 - team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own
   files, and unused code is gone.
 - Times are right in summer; `CODEX_HOME` is honoured; `respawn fe` finds `FE`;

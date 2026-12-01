@@ -23,12 +23,13 @@ import cycles
 FOLDER = os.path.join(".orchestra", "retros")
 DOCS = os.path.join("docs", "retros")
 EVERY_HOURS = 4  # default time between retros (team.toml `retro_every_hours`)
-SECTIONS = (("project", "Project"), ("factory", "Factory"), ("lessons", "Lessons"))
+SECTIONS = (("project", "Project"), ("factory", "Factory"), ("horchestra", "Horchestra"), ("lessons", "Lessons"))
 REQUIRED = ("project",)
 HINTS = {
     "project": "Per cycle: what went wrong per subtask, its one cause, and the fix in this project.",
     "factory": "The factory proposals made (roles to add, role edits, orchestrator rules) and what the "
                "human accepted or rejected.",
+    "horchestra": "Friction in Horchestra itself: the numbers of the reports made (`horchestra-team friction`), or none.",
     "lessons": "Where the human seemed unsure: the topics offered as a lesson or a walk, which they "
                "chose, and where each one is.",
 }

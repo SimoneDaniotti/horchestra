@@ -88,7 +88,7 @@ PHASE_GUIDE = {
                "`horchestra-team cycle start \"<title>\"`."),
 }
 
-RETRO_GUIDE = ("Run the retro (/retro typed in for you) over cycles {cycles}, in three layers (see \"Retro\" "
+RETRO_GUIDE = ("Run the retro (/retro typed in for you) over cycles {cycles}, in four layers (see \"Retro\" "
                "in your instructions): (1) project: per cycle, what went wrong per subtask and its one "
                "cause, in the Project section of {doc}, with the quoted passages you relied on in "
                "evidence.md next to it; (2) factory: always prepare proposals, uncommitted: `factory add "
@@ -96,7 +96,8 @@ RETRO_GUIDE = ("Run the retro (/retro typed in for you) over cycles {cycles}, in
                "rules for orchestrators in orchestrator/<topic>.md (orchestrator/<project>/ when one is only about "
                "this project); without a factory, write them in {doc} only. Then show them with `horchestra-team "
                "view factory` for the human to accept or reject, and note the outcome in the Factory "
-               "section; (3) lessons: where the human seemed unsure, offer up to three topics as a lesson "
+               "section; (3) Horchestra: report friction whose cause is Horchestra itself with `horchestra-team "
+               "friction`, and note the numbers in the Horchestra section; (4) lessons: where the human seemed unsure, offer up to three topics as a lesson "
                "(teach) or a walk (glitch-walk), and note them in the Lessons section. Each cycle's Process "
                "cost line is in {doc}; propose one simplification for every rule you add. `horchestra-team "
                "retro sessions` lists every conversation of these cycles. Then `horchestra-team retro close`.")

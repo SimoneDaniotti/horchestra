@@ -702,16 +702,34 @@ horchestra-team retro sessions   # the conversations of every cycle in it
 horchestra-team retro close      # marks the cycles covered, deletes the transcript copies
 ```
 
-A retro has three layers:
+A retro has four layers:
 - **project:** causes per cycle and subtask, with quoted evidence in
   `evidence.md` next to retro.md, which the gate requires;
 - **factory:** the proposals above;
+- **Horchestra:** friction whose cause is Horchestra itself, reported with
+  `horchestra-team friction` (see below);
 - **lessons:** up to three topics where you seemed unsure, each offered as
   a lesson (`teach`) or a walk (`glitch-walk`).
 
 Each cycle's Process cost line (minutes per phase, approvals, reopens) is
 listed in retro.md, and the retro must propose one simplification for every
 rule it adds.
+
+### Friction reports: what did not work in Horchestra
+
+```sh
+horchestra-team friction "approve said X" --evidence "the command and the exact message"
+horchestra-team friction list            # open ones; --all shows closed ones too
+horchestra-team friction show 3
+horchestra-team friction close 3 fixed "why, in one line"   # not from a team's agent
+```
+
+Reports from every project wait in `~/.local/state/horchestra/friction/`, with
+the date, project and Horchestra's version. They stay on your Mac: they can
+quote project work. A report is a claim to check against the code; closing it
+records the answer, so later retros do not repeat it. To be reminded when you
+open Claude Code in the Horchestra folder, add a SessionStart hook there that
+runs `python3 friction.py reminder`.
 
 ### Permission prompts go to the orchestrator
 

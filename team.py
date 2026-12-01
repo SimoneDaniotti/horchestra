@@ -31,6 +31,7 @@ import herdr_client as hc  # noqa: E402
 import activity  # noqa: E402
 import cycles  # noqa: E402
 import explore  # noqa: E402
+import friction  # noqa: E402
 import retros  # noqa: E402
 import factory  # noqa: E402
 import gate_question  # noqa: E402
@@ -3049,6 +3050,44 @@ def human_only(me, what):
         raise TeamError(f"only the human {what}; run it in a plain terminal, not inside an agent")
 
 
+def own_version():
+    """The commit this Horchestra runs at, marked when its files were edited since."""
+    out = worktree.git(PLUGIN_ROOT, "describe", "--always", "--dirty", check=False).stdout.strip()
+    return out or "unknown"
+
+
+def cmd_friction(args):
+    """Report, list or close what did not work in Horchestra itself."""
+    action, words = args.what[0], args.what[1:]
+    pane_id = caller_pane()
+    pane = (hc.call_quiet("pane", "get", pane_id) or {}).get("pane") or {} if pane_id else {}
+    role = tokens_of(pane).get(hc.TOKEN_ROLE)
+    if action == "list":
+        found = friction.reports(only_open=not args.all)
+        print("\n".join(map(friction.line, found)) if found else "no friction reports")
+    elif action == "show":
+        print(friction.text(friction.load(friction_number(words))))
+    elif action == "close":
+        if role:
+            raise TeamError("a team's agent reports friction; whoever maintains Horchestra closes it")
+        if len(words) < 3:
+            raise TeamError(f"friction close N {'|'.join(friction.STATUSES)} \"why\"")
+        report = friction.close(friction_number(words), words[1], " ".join(words[2:]), own_version())
+        print(friction.line(report))
+    else:
+        path = args.file or find_team_file(pane.get("foreground_cwd") or os.getcwd())
+        project = os.path.basename(os.path.dirname(os.path.abspath(path))) if path else os.path.basename(os.getcwd())
+        report = friction.add(" ".join(args.what), args.evidence or "", project, role or "human", own_version(),
+                              args.suggest or "")
+        print(f"friction report #{report['id']} recorded; the human has it looked at from the Horchestra folder")
+
+
+def friction_number(words):
+    if not words or not words[0].lstrip("#").isdigit():
+        raise TeamError("give the report's number (`horchestra-team friction list`)")
+    return int(words[0].lstrip("#"))
+
+
 def cmd_factory(args):
     action = args.action or "show"
     path = factory.root()
@@ -4317,6 +4356,12 @@ def main(argv=None):
         if name == "done":
             finish.add_argument("--evidence", help="files, test command and result (required for cycle work)")
         finish.set_defaults(func=cmd_finish)
+    fric = sub.add_parser("friction", help="report what did not work in Horchestra itself; list, show or close reports")
+    fric.add_argument("what", nargs="+", help="what happened, or: list | show N | close N STATUS WHY")
+    fric.add_argument("--evidence", help="the command and the exact message or behaviour")
+    fric.add_argument("--suggest", help="what would have helped")
+    fric.add_argument("--all", action="store_true", help="list closed reports too")
+    fric.set_defaults(func=cmd_friction)
     factory_p = sub.add_parser("factory", help="the home repo of role prompts, skills and orchestrator rules teams are staffed from")
     factory_sub = factory_p.add_subparsers(dest="action")
     factory_sub.add_parser("show", help="roles in the factory and who uses them")
@@ -4438,7 +4483,7 @@ def main(argv=None):
     try:
         args.func(args)
     except (TeamError, roles.RoleError, tasks.TaskError, hc.HerdrError, cycles.CycleError, explore.ExploreError,
-            retros.RetroError, factory.FactoryError, worktree.WorktreeError) as exc:
+            retros.RetroError, factory.FactoryError, worktree.WorktreeError, friction.FrictionError) as exc:
         print(f"horchestra-team: {exc}", file=sys.stderr)
         return 1
     return 0
