@@ -59,7 +59,7 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]")
 MAX_TOKENS_PER_REQUEST = 16
 MAX_TOKENS_PER_PANE = 32
 MAX_TOKEN_VALUE = 80
-AGENT_KINDS = {"claude", "codex", "pi", "opencode", "gemini", "amp", "droid", "cursor"}
+AGENT_KINDS = {"claude", "agy", "codex", "pi", "opencode", "gemini", "amp", "droid", "cursor"}
 SHELL = "zsh"
 AREA = {"x": 0, "y": 0, "width": 200, "height": 50}
 # Plugin pane titles from herdr-plugin.toml ([[panes]] title).

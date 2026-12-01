@@ -20,6 +20,7 @@ import argparse
 import ast
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -961,6 +962,54 @@ class ErrorBranchTest(FixtureTestCase):
         self.herdr.errors[("agent", "start")] = ["invalid_agent_timeout"]
         team.start_agent("docs-site-backend", "claude", "wV:p1", [])
         self.assertEqual(len([c for c in self.herdr.calls if c[:2] == ["agent", "start"]]), 2)
+
+    def test_a_message_waits_while_a_dialog_is_open(self):
+        with mock.patch.object(team.outbox, "dialog_open", return_value=True), \
+                mock.patch.object(team.outbox, "start_courier") as courier, \
+                mock.patch.object(team.outbox, "enqueue") as queued:
+            self.assertFalse(team.deliver(ORCH_PANE, "hello", log=lambda _m: None))
+        queued.assert_called_once_with(ORCH_PANE, "hello")
+        courier.assert_called_once_with(ORCH_PANE)
+        self.assertFalse([c for c in self.herdr.calls if c[:2] == ["agent", "prompt"]])
+
+    def test_text_left_unsent_in_the_box_is_not_typed_twice(self):
+        self.herdr.errors[("agent", "prompt")] = ["agent_prompt_stalled"]
+        with mock.patch.object(team.hc, "read_text", return_value="> these are the last words\n  of the whole brief"):
+            self.assertFalse(team.deliver(ORCH_PANE, "Start. these are the last words of the whole brief", log=lambda _m: None))
+        self.assertEqual(len([c for c in self.herdr.calls if c[:2] == ["agent", "prompt"]]), 1)
+
+    def stalled(self, screen, after="working"):
+        """deliver() after a stalled prompt: (delivered, keys sent), with `screen` on the pane."""
+        self.herdr.errors[("agent", "prompt")] = ["agent_prompt_stalled"]
+        call, keys = team.hc.call, []
+
+        def record(*args, **kw):
+            if args[:2] == ("pane", "send-keys"):
+                keys.append(args[3:])
+                return {}
+            return call(*args, **kw)
+
+        with mock.patch.object(team.outbox, "read_box", side_effect=itertools.chain([""], itertools.repeat(screen))), \
+                mock.patch.object(team.hc, "read_text", return_value=screen), \
+                mock.patch.object(team.hc, "call", record), \
+                mock.patch.object(team.hc, "call_quiet", return_value={"pane": {"agent_status": after}}):
+            text = "Start. these are the last words of the whole brief"
+            return team.deliver(ORCH_PANE, text, log=lambda _m: None), keys
+
+    def test_our_own_unsent_text_is_submitted(self):
+        self.assertEqual(self.stalled("❯ Start. these are the last\n  words of the whole brief"), (True, [("enter",)]))
+
+    def test_a_submitted_text_that_starts_nothing_is_not_called_delivered(self):
+        self.assertEqual(self.stalled("❯ these are the last words of the whole brief", after="idle"),
+                         (False, [("enter",)]))
+
+    def test_enter_is_never_pressed_on_the_humans_draft_or_a_dialog(self):
+        for screen in ("❯ half a thought of mine", "❯ these are the last words of the whole brief and more",
+                       "❯ these are the last words of the whole brief\n\n  Enter to confirm · Esc to cancel",
+                       "  Enter to confirm · Esc to cancel\n" + "─" * 40 + "\n❯ Start. these are the last words of the "
+                       "whole brief\n" + "─" * 40):
+            with self.subTest(screen=screen):
+                self.assertEqual(self.stalled(screen), (False, []))
 
     def test_blocked_agent_is_not_messaged(self):
         self.herdr.errors[("agent", "prompt")] = ["agent_blocked"]

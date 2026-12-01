@@ -212,6 +212,21 @@ class KitRefreshTest(KitCase):
         self.assertEqual(out, [])
         self.assertTrue(kit.names(self.state, "orchestrator"))
 
+    def test_a_hire_gets_skills_added_since_the_orchestrator_started(self):
+        self.init_team()
+        # As if read-through had been added to Horchestra after `init` linked the kit.
+        os.remove(os.path.join(kit.skills_dir(self.state, "verifier"), "read-through"))
+        self.ok("hire", "verifier", "--kind", "agy", "--task", "check it")
+        with open(os.path.join(self.project, ".agents", "agents", "horchestra-verifier", "agent.md")) as fh:
+            self.assertIn(os.path.join(kit.skills_dir(self.state, "verifier"), "read-through"), fh.read())
+
+    def test_a_first_task_is_checked_to_have_started(self):
+        self.init_team()
+        for role, kind in (("fe", "claude"), ("verifier", "agy"), ("docs", "codex")):
+            self.ok("hire", role, "--kind", kind, "--task", f"work of {role}")
+            first = [p for p in self.herdr.prompts if f"work of {role}" in p["text"]]
+            self.assertEqual([p["wait"] for p in first], [True], kind)
+
     def test_off_for_the_space_means_no_links(self):
         out = []
         team.refresh_kit({"kit": False}, log=out.append)

@@ -56,6 +56,37 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(outbox.draft_in("› " + DIM + "Ask Codex to do anything" + RESET + "\n\n  footer"), "")
         self.assertEqual(outbox.draft_in("› rename the module\n\n  footer"), "rename the module")
 
+    def test_a_dialog_above_an_empty_box_is_found(self):
+        # Claude Code's own "Teach auto mode" question: draft_in sees an empty box.
+        screen = "\n".join(["✻ Cooked for 9s", RULE, "  Teach auto mode about your environment?", "",
+                            "  ❯ 1. Yes", "    2. Not now", "", "  Enter to confirm · Esc to cancel",
+                            LABELLED_RULE, "❯\xa0", RULE, FOOTER])
+        self.assertEqual(outbox.draft_in(screen), "")
+        self.assertTrue(outbox.dialog_in(screen))
+        self.assertTrue(outbox.dialog_in(screen.replace(LABELLED_RULE, "   Update available · run brew\n" + LABELLED_RULE)))
+
+    def test_a_message_is_queued_while_a_dialog_is_open(self):
+        screen = "\n".join(["  ❯ 1. Yes", "  Enter to confirm · Esc to cancel", LABELLED_RULE, "❯\xa0", RULE, FOOTER])
+        sent = []
+        with mock.patch.object(outbox, "read_box", return_value=screen), \
+                mock.patch.object(outbox, "pending", return_value=[]), \
+                mock.patch.object(outbox, "enqueue") as queued, \
+                mock.patch.object(outbox, "start_courier"):
+            self.assertFalse(outbox.send("w1:p1", "done", lambda *a: sent.append(a)))
+        self.assertEqual(sent, [])
+        queued.assert_called_once_with("w1:p1", "done")
+
+    def test_a_dialog_in_place_of_the_box_is_found(self):
+        self.assertTrue(outbox.dialog_in("  ❯ Also scan shell history   on\n\n    Continue\n\n"
+                                         "  ↑/↓ to navigate · Space to toggle · Esc to cancel\n"))
+
+    def test_ordinary_screens_are_not_dialogs(self):
+        quoted = claude_screen(["❯\xa0"], history=["⏺ The footer says:", "  Enter to confirm · Esc to cancel", "✻ Cooked"])
+        working = claude_screen(["❯\xa0"]) + " · esc to interrupt"
+        agy = "\n".join([RULE, ">", RULE, "esc to cancel      auto · horchestra-verifier"])
+        for screen in (EMPTY, PLACEHOLDER, SUGGESTION, DRAFT, quoted, working, agy, ""):
+            self.assertFalse(outbox.dialog_in(screen), screen)
+
     def test_a_screen_without_an_input_box_has_no_draft(self):
         self.assertEqual(outbox.draft_in(""), "")
         self.assertEqual(outbox.draft_in("Do you trust the files in this folder?\n1. Yes"), "")

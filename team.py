@@ -702,15 +702,15 @@ def wait_until_ready(name, pane_id, log=print):
 def prompt(target, text):
     """Send `text` to the agent in pane `target`; False when it was queued.
 
-    While the human has a draft in that agent's input box, the text waits
-    (outbox.py) and goes in once the box is empty, instead of being typed
-    into the middle of the draft.
+    While the human has a draft in that agent's input box, or a dialog is
+    open, the text waits (outbox.py) and goes in once the box is free,
+    instead of landing in the draft or answering the dialog.
     """
     return outbox.send(target, text, outbox.herdr_prompt)
 
 
 def held_note(role):
-    return f" (queued: someone is typing in {role}'s input box; it goes in once that is sent or cleared)"
+    return f" (queued: {role}'s input box holds a draft or a dialog is open; it goes in once that is gone)"
 
 
 def split_largest(tab_panes, cwd):
@@ -1199,7 +1199,12 @@ def spawn_member(space, team, member, task=None):
         # Other agents get the same instructions in their first message.
         brief = roles.agent_body(profile, team_context(space, role)) + "\n" + member_brief(member, task)
     start_agent(space.agent_name(role), kind, pane_id, args)
-    prompt(pane_id, brief)
+    # Herdr can report an agent ready while it still draws or just left a
+    # startup question; text sent then is lost, or typed and never submitted.
+    wait_until_drawn(pane_id)
+    if not deliver(pane_id, brief):
+        print(f"note: {role} may not have its first task; look at pane {pane_id}. If the task is typed there "
+              "unsent, press Enter (the human can); if it is missing, send it with `horchestra-team message`")
     pane = wait_for_session(space, pane_id)
     record_started(space, role, pane)
     return pane
@@ -1433,7 +1438,10 @@ def sync(space, near_pane=None, start_orch=False, spawn=True, only=None, rebrief
             # Resumed after a restart: --append-system-prompt-file is not
             # replayed by `claude --resume`, so hand the protocol back.
             log("re-briefing resumed orchestrator…")
-            hc.call_quiet("agent", "prompt", orch["pane_id"], RESUME_NOTE + orchestrator_protocol(space, team), timeout=60)
+            try:
+                prompt(orch["pane_id"], RESUME_NOTE + orchestrator_protocol(space, team))
+            except hc.HerdrError as exc:
+                log(f"could not re-brief the orchestrator: {exc}")
         hc.set_tokens(orch["pane_id"], {hc.TOKEN_ROLE: ORCHESTRATOR,
                                         hc.TOKEN_TASK: "coordinates the team"}, clear=[hc.TOKEN_PARENT])
         refs[ORCHESTRATOR] = orch.get("terminal_id") or orch["pane_id"]
@@ -1698,6 +1706,47 @@ def restore_team(path, team, st, by_session, claims, started, now, log=print, ri
     return False
 
 
+def squeezed(text):
+    return "".join(text.split())
+
+
+def left_unsent(pane_id, text):
+    """Whether a stalled `text` still sits on the pane's screen, or anything fills its input box."""
+    ending = squeezed(text)[-30:]
+    return (bool(ending) and ending in squeezed(hc.read_text(pane_id, lines=20))
+            ) or bool(outbox.draft_in(outbox.read_box(pane_id)))
+
+
+def submit_unsent(pane_id, text):
+    """Press Enter on `text` typed but not submitted; True when a turn began.
+
+    Only when the box visibly ends in our own text and no dialog is open:
+    Enter must never submit the human's draft or answer a dialog.
+    """
+    screen = outbox.read_box(pane_id)
+    ending = squeezed(text)[-30:]
+    if not ending or outbox.dialog_in(screen) or not squeezed(outbox.draft_in(screen)).endswith(ending):
+        return False
+    hc.call("pane", "send-keys", pane_id, "enter")
+    for _ in range(10):
+        time.sleep(1)
+        if (hc.call_quiet("pane", "get", pane_id) or {}).get("pane", {}).get("agent_status") == "working":
+            return True
+    return False
+
+
+def wait_until_drawn(pane_id, seconds=30.0):
+    """Wait for a just-started agent's screen to stop changing."""
+    deadline = time.monotonic() + seconds
+    before = None
+    while time.monotonic() < deadline:
+        screen = hc.read_text(pane_id, lines=40)
+        if screen and screen == before:
+            return
+        before = screen
+        time.sleep(2)
+
+
 def deliver(target, text, log=print, attempts=4):
     """Send a prompt to a just-(re)started agent and confirm a turn began.
 
@@ -1706,6 +1755,11 @@ def deliver(target, text, log=print, attempts=4):
     """
     time.sleep(5)
     for _ in range(attempts):
+        if outbox.dialog_open(target):
+            outbox.enqueue(target, text)
+            outbox.start_courier(target)
+            log(f"{target} shows a dialog; the message goes in once it is closed")
+            return False
         try:
             hc.call("agent", "prompt", target, text, "--wait", "--timeout", "20000", timeout=90)
             return True
@@ -1715,6 +1769,11 @@ def deliver(target, text, log=print, attempts=4):
             if exc.code != "agent_prompt_stalled":
                 log(f"could not message {target}: {exc}")
                 return False
+            if left_unsent(target, text):
+                # Sending again would add to what is already typed there.
+                if submit_unsent(target, text):
+                    return True
+                break
             time.sleep(10)
     log(f"could not message {target}: it never started a turn")
     return False
@@ -2462,10 +2521,10 @@ def run_handover(space, pane_id, session):
         if session_of(pane) not in (None, session):
             give_up("another conversation is already running")
         ready = (pane.get("agent_status") in IDLE_STATES and not tokens_of(pane).get(hc.TOKEN_NEEDS)
-                 and not outbox.pending(pane_id) and not outbox.has_draft(pane_id))
+                 and not outbox.pending(pane_id) and not outbox.input_taken(pane_id))
         quiet = quiet + 1 if ready else 0
         if time.monotonic() > deadline:
-            give_up("you were still busy, or someone was typing in your input box")
+            give_up("you were still busy, or a draft or dialog was in your input box")
     outbox.herdr_prompt(pane_id, "/clear")
     deadline = time.monotonic() + 30
     while session_of(look()) in (None, session):

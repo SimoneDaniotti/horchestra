@@ -3,9 +3,10 @@
 
 `herdr agent prompt` types the text into the agent's input box and presses
 Enter, so a report sent while the human has a half-written prompt there gets
-mixed into it and submitted with it. Before sending, look at the input box;
-when it holds a draft, queue the message here instead and start a courier
-that sends it once the box is empty again (the human sent or cleared it).
+mixed into it and submitted with it. A dialog is worse: the Enter answers it
+for the human. Before sending, look at the screen; when the box holds a draft
+or a dialog is open, queue the message here instead and start a courier that
+sends it once the box is empty and free again.
 
 Queues live in STATE_DIR/outbox/<pane>.json, one per pane, oldest first.
 Messages to a pane that already has a queue wait behind it, so order holds.
@@ -35,6 +36,10 @@ GIVE_UP_SECONDS = 12 * 3600  # a courier stops waiting after this (the queue is 
 SGR_RE = re.compile(r"\x1b\[([0-9;:]*)m")
 ESC_RE = re.compile(r"\x1b(\[[0-9;:?]*[A-Za-z]|\][^\x07\x1b]*(\x07|\x1b\\)|.)")
 RULE_CHARS = set("─━═-")
+# A dialog's last line lists its keys: "Enter to confirm · Esc to cancel".
+KEY_HINT_RE = re.compile(r"\S+( \S+)? to \w+( \w+)*")
+DIALOG_KEYS = ("Enter to ", "Esc to ")
+NOTICE = "Update available"  # Claude Code prints this between the dialog and the input box
 
 
 def state_dir():
@@ -113,8 +118,37 @@ def read_box(pane_id):
     return hc.read_text(pane_id, lines=BOX_LINES, source="recent", fmt="ansi")
 
 
-def has_draft(pane_id):
-    return bool(draft_in(read_box(pane_id)))
+def is_dialog_footer(line):
+    hints = [hint.strip() for hint in line.split("·")]
+    return (all(KEY_HINT_RE.fullmatch(hint) for hint in hints)
+            and any(hint.startswith(DIALOG_KEYS) for hint in hints))
+
+
+def dialog_in(screen):
+    """Whether a dialog is open, above the input box or in place of it.
+
+    Claude Code can show one above an empty box, where draft_in sees nothing
+    but Enter still answers the dialog.
+    """
+    lines = [plain(line).strip() for line in screen.splitlines()]
+    lines = [line for line in lines if line and not line.startswith(NOTICE)]
+    if not lines:
+        return False
+    if is_dialog_footer(lines[-1]):
+        return True
+    boxes = [i for i, line in enumerate(lines)
+             if line.startswith(PROMPT_GLYPHS) and i >= 2 and lines[i - 1].startswith("───")]
+    return bool(boxes) and is_dialog_footer(lines[boxes[-1] - 2])
+
+
+def dialog_open(pane_id):
+    return dialog_in(read_box(pane_id))
+
+
+def input_taken(pane_id):
+    """Typing into this pane now would hit the human's draft or answer a dialog."""
+    screen = read_box(pane_id)
+    return bool(draft_in(screen)) or dialog_in(screen)
 
 
 # ---- the queue ---------------------------------------------------------------
@@ -164,12 +198,12 @@ def enqueue(pane_id, text):
 
 
 def send(pane_id, text, prompt):
-    """Send `text` now, or queue it while the human is typing; True when sent.
+    """Send `text` now, or queue it while a draft or dialog is there; True when sent.
 
     `prompt(pane_id, text)` does the sending. Errors from it propagate, so a
     caller still learns when the agent is gone.
     """
-    if not pending(pane_id) and not has_draft(pane_id):
+    if not pending(pane_id) and not input_taken(pane_id):
         prompt(pane_id, text)
         return True
     enqueue(pane_id, text)
@@ -214,10 +248,10 @@ def _deliver_queue(pane_id, path, run, prompt, clock, sleep, log):
                 fcntl.flock(run, fcntl.LOCK_UN)
                 return
         if clock() - began > GIVE_UP_SECONDS:
-            log(f"{pane_id}: still a draft after {GIVE_UP_SECONDS // 3600}h; "
+            log(f"{pane_id}: still a draft or dialog after {GIVE_UP_SECONDS // 3600}h; "
                 f"{len(queue)} message(s) stay queued in {path}")
             return
-        empty = 0 if has_draft(pane_id) else empty + 1
+        empty = 0 if input_taken(pane_id) else empty + 1
         if empty < EMPTY_CHECKS:
             sleep(CHECK_EVERY)
             continue

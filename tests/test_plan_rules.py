@@ -123,7 +123,7 @@ class HandoverTest(JourneyCase):
         old = self.session()
         for status, draft in (("working", False), ("blocked", False), ("idle", True)):
             self.herdr.set_status(self.orch, status)
-            with mock.patch.object(team.outbox, "has_draft", return_value=draft), \
+            with mock.patch.object(team.outbox, "input_taken", return_value=draft), \
                     mock.patch.object(team, "prompt") as told:
                 self.assertIn("handover", self.refused("handover", "--run", old))
             self.assertIn("did not happen", told.call_args.args[1])
