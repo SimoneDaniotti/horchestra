@@ -5,6 +5,8 @@ The 17 skills Horchestra gives its agents, copied from
 licensed (see `LICENSE`, which must stay with them). Only the skills
 Horchestra uses are here, at their upstream paths (`skills/<group>/<name>/`).
 
+- `skills/horchestra/` holds Horchestra's own skills, not Matt's: `kit update`
+  never touches them. `prove-checks` goes to verifier members only.
 - Edit them here like the rest of Horchestra; agents load them from this
   folder (linked under `~/.local/state/horchestra/kit/`) and nothing
   downloads them any more.

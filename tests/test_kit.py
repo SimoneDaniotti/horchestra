@@ -19,6 +19,7 @@ UPSTREAM = {
                     "prototype", "research", "codebase-design", "implement-spec"],
     "productivity": ["grilling", "writing-for-agents", "teach"],
     "in-progress": ["chief-of-staff"],
+    "horchestra": ["prove-checks"],  # Horchestra's own, in its copy
 }
 
 

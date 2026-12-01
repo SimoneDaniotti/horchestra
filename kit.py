@@ -41,7 +41,10 @@ ORCHESTRATOR_SKILLS = (
 MEMBER_SKILLS = ("tdd", "diagnosing-bugs", "prototype", "research",
                  "codebase-design",  # tdd leans on codebase-design
                  "teach")  # typed in a tutor member's pane
-AUDIENCES = {"orchestrator": ORCHESTRATOR_SKILLS, "member": MEMBER_SKILLS}
+# Horchestra's own skills (not from upstream, so `kit update` leaves them alone).
+VERIFIER_SKILLS = ("prove-checks",)
+AUDIENCES = {"orchestrator": ORCHESTRATOR_SKILLS, "member": MEMBER_SKILLS,
+             "verifier": MEMBER_SKILLS + VERIFIER_SKILLS}
 
 
 def root(state_dir):
