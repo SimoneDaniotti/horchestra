@@ -2452,6 +2452,11 @@ def cmd_view(args):
         built = os.access(os.path.join(os.path.dirname(os.path.realpath(__file__)), "viewer", "target",
                                        "release", "herdr-file-viewer"), os.X_OK)
         raise TeamError(f"could not open the file viewer ({exc})" + (
+    heading = getattr(args, "heading", None)
+    if heading:
+        if not target:
+            raise TeamError("--heading goes with a Markdown file")
+        argv += ["--env", f"HERDR_FILE_VIEWER_HEADING={heading}"]
             "" if built else "; it is not built yet: run `sh viewer/build.sh` in Horchestra's folder")) from exc
     print(f"opened the file viewer on {label}: changed files show as diffs. Keys: v whole file with the "
           "changes inline, D side-by-side, c changed files only, ]/[ next/previous change, b baseline "
@@ -2459,6 +2464,9 @@ def cmd_view(args):
 
 
 def cmd_merge(args):
+    if heading:
+        print(f"opened {label} at {heading}; v shows its changes")
+        return
     """Merge a worktree member's branch into the integration branch."""
     space, _ = resolve_space(args.file)
     role = next((m["role"] for m in space.team["member"] if m["role"].lower() == args.role.lower()), None)
@@ -4194,6 +4202,7 @@ def main(argv=None):
     faccept = factory_sub.add_parser("accept", help="the human commits the factory's pending proposals")
     faccept.add_argument("message", nargs="+")
     freject = factory_sub.add_parser("reject", help="the human sets pending proposals aside (git stash), all or by path")
+    view_p.add_argument("--heading", help="open a Markdown file rendered, at this heading")
     freject.add_argument("paths", nargs="*", help="files or folders in the factory (default: all proposals)")
     fup = factory_sub.add_parser("upgrade", help="move a member to the factory's current version of its role")
     fup.add_argument("role")

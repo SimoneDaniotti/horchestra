@@ -995,6 +995,10 @@ pub struct Controller {
     /// it is queued against the dispatched render's seq and applied by [`poll`] (AC-7). `None` when no
     /// jump is pending; superseded (cleared) by any newer render dispatch.
     pending_goto: Option<(u64, usize)>,
+    /// Horchestra: the heading a launch asked for. Applied each time a render lands (the first
+    /// layout reflows the document) until the user acts, scrolls or selects something else.
+    /// With it, the scroll it last set: a different one means the user scrolled.
+    pending_heading: Option<(String, u16)>,
     /// After a successful launch **open target**, zoom on the first layout that reports a hidden
     /// content column (`content_width == 0`, the narrow tree-only layout). Cleared on the first
     /// [`set_content_viewport`](Self::set_content_viewport) either way so a wide pane is not forced
@@ -1160,6 +1164,7 @@ impl Controller {
             status_rx: None,
             modal: Modal::None,
             pending_goto: None,
+            pending_heading: None,
             pending_open_zoom: false,
             open_range_flash: None,
             pending_line_select: None,
@@ -1854,6 +1859,47 @@ impl Controller {
         }
     }
 
+    /// Horchestra: show the just-opened Markdown file rendered, at `heading`. Call right after
+    /// [`apply_open_target`](Self::apply_open_target); does nothing if that failed or the file is
+    /// not Markdown.
+    pub fn apply_open_heading(&mut self, target: &crate::open_target::OpenTarget, heading: &str) {
+        let wanted = crate::open_target::resolve_under_root(&self.root, &target.path);
+        let Some(path) = self
+            .tree
+            .selected()
+            .filter(|n| n.kind == NodeKind::File && Some(&n.path) == wanted.as_ref())
+            .map(|n| n.path.clone())
+        else {
+            return;
+        };
+        if !is_markdown(&path) {
+            return;
+        }
+        self.overrides.insert(path, ViewMode::RenderedMarkdown);
+        self.dispatch_render();
+        self.pending_heading = Some((heading.to_string(), 0));
+    }
+
+    /// Scroll to the pending launch heading if the displayed content has it.
+    fn scroll_to_pending_heading(&mut self) {
+        let Some((heading, last)) = self.pending_heading.clone() else {
+            return;
+        };
+        if self.active_interaction.vertical_scroll != last {
+            self.pending_heading = None;
+            return;
+        }
+        let row = self.active_lines().iter().position(|line| {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            // Renderers may keep or drop the `##`.
+            text.trim().trim_start_matches('#').trim() == heading
+        });
+        if let Some(row) = row {
+            self.scroll_to_line(row + 1);
+            self.pending_heading = Some((heading, self.active_interaction.vertical_scroll));
+        }
+    }
+
     /// Advance the launch open-range highlight clock. Returns `true` when the highlight expired
     /// so the event loop redraws once.
     pub fn tick_open_range_flash(&mut self, now: Instant) -> bool {
@@ -2286,6 +2332,7 @@ impl Controller {
         // The action notice is transient: clear it at the top of each intent so a stale
         // failure message does not linger past the next action.
         self.action_notice = None;
+        self.pending_heading = None;
         // While the picker is open, Nav/Activate/Close drive the picker, not the tree;
         // every other intent is inert (a modal selection). (AC-5) Every other open modal,
         // including discard confirm, owns its keys outside `handle`, so a leaked intent is inert.
@@ -3659,6 +3706,7 @@ impl Controller {
         // navigated away before an auto-switch render landed). The auto-switch path sets its own
         // `pending_goto` AFTER calling this, so its jump survives; only stale ones are cleared.
         self.pending_goto = None;
+        self.pending_heading = None;
         // Same for a queued line-select entry (AC-15): a newer render supersedes an OLDER auto-switch
         // entry. The auto-switch path re-sets `pending_line_select` AFTER calling this (capturing the
         // fresh `latest_seq`), so its own entry survives; a re-root clears it too, since `re_root` ends
@@ -3814,6 +3862,7 @@ impl Controller {
                     self.clamp_active_interaction();
                 }
                 applied = true;
+                self.scroll_to_pending_heading();
                 // A queued go-to-line jump (auto-switch from a transformed view, AC-7) applies once
                 // ITS render lands: now that the source-mapped content is in, scroll to the line.
                 if let Some((pseq, line)) = self.pending_goto
@@ -4377,6 +4426,37 @@ mod tests {
         assert_eq!(selected.path, root.join("src/deep/file.rs"));
         assert_eq!(ctrl.action_notice(), Some("Opened src/deep/file.rs"));
         assert!(ctrl.pending_goto_line().is_none());
+    }
+
+    #[test]
+    fn apply_open_heading_renders_markdown_and_scrolls_to_it() {
+        let (mut ctrl, root) = open_target_controller();
+        let body = format!("# Plan\n{}\n## Verification log\n{}", "x\n".repeat(30), "y\n".repeat(30));
+        std::fs::write(root.join("plan.md"), &body).unwrap();
+        ctrl.refresh();
+        let _ = ctrl.set_content_viewport(80, 10);
+        let target = crate::open_target::OpenTarget {
+            path: "plan.md".into(),
+            line: None,
+            end_line: None,
+        };
+        ctrl.apply_open_target(&target);
+        ctrl.apply_open_heading(&target, "Verification log");
+        assert_eq!(ctrl.selected_view_mode(), Some(ViewMode::RenderedMarkdown));
+        assert!(ctrl.pending_heading.is_some());
+        ctrl.active_interaction.vertical_scroll = 7; // the user scrolled meanwhile
+        ctrl.scroll_to_pending_heading();
+        assert_eq!(ctrl.content_scroll(), 7);
+        assert!(ctrl.pending_heading.is_none());
+        // Not Markdown: nothing is forced.
+        let other = crate::open_target::OpenTarget {
+            path: "other.rs".into(),
+            line: None,
+            end_line: None,
+        };
+        ctrl.apply_open_target(&other);
+        ctrl.apply_open_heading(&other, "Goal");
+        assert!(ctrl.pending_heading.is_none());
     }
 
     #[test]

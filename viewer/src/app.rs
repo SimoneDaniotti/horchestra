@@ -164,6 +164,11 @@ pub fn run(open_flag: Option<String>) -> io::Result<()> {
             crate::open_target::parse_open_target_preferring_file(&raw, names_a_file)
     {
         controller.apply_open_target(&target);
+        if let Ok(heading) = std::env::var(crate::open_target::HEADING_ENV)
+            && !heading.trim().is_empty()
+        {
+            controller.apply_open_heading(&target, heading.trim());
+        }
     }
     // Format the Settings section body for the `?` overlay (AC-15, AC-18): reflects the load
     // outcome plus every effective setting, so a user can see what's actually in effect, and the

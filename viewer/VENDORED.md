@@ -23,6 +23,9 @@ from upstream knows what to keep.
 2. `tests/ci_workflow.rs` and `tests/release_workflow.rs` are removed: they test upstream's GitHub CI and release files,
    which are not copied.
 
+3. `HERDR_FILE_VIEWER_HEADING` opens a Markdown file rendered, at a heading (`src/open_target.rs`, `src/app.rs`,
+   `apply_open_heading` in `src/controller/mod.rs`).
+
 ## Taking a newer upstream version
 
     git clone https://github.com/smarzban/herdr-file-viewer /tmp/hfv

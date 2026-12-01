@@ -269,6 +269,10 @@ pub fn pick_raw_open(flag: Option<&str>, env: Option<&str>) -> Option<String> {
 /// Env var name companions / herdr `--env` should set for a launch open target.
 pub const OPEN_ENV: &str = "HERDR_FILE_VIEWER_OPEN";
 
+/// Horchestra: with [`OPEN_ENV`] naming a Markdown file, open it rendered (even when git says it
+/// changed) and scroll to this heading.
+pub const HEADING_ENV: &str = "HERDR_FILE_VIEWER_HEADING";
+
 #[cfg(test)]
 mod tests {
     use super::*;
