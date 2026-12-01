@@ -21,6 +21,11 @@ class GateQuestionTest(JourneyCase):
         self.transcript = os.path.join(self.claude, "projects", "p", "sess-orch.jsonl")
         os.makedirs(os.path.dirname(self.transcript), exist_ok=True)
         fill(self.project, self.cyc(), goal="g", decisions="d")
+        self.launch_settings()
+
+    def launch_settings(self):
+        """What launching the orchestrator now would write."""
+        return team.orchestrator_settings(team.resolve_space()[0], self.team_data())[1]
 
     cyc = test_cycles.CycleJourneyTest.cyc
     refused = test_cycles.CycleJourneyTest.refused
@@ -58,6 +63,16 @@ class GateQuestionTest(JourneyCase):
         with mock.patch.object(team, "ANSWER_WAIT", 0):  # the same answer opens nothing more
             self.assertIn("changed since", self.refused("cycle", "approve", "--answered", "toolu_1"))
         self.assertIn("only the human", self.refused("cycle", "approve"))
+
+    def test_no_question_from_a_session_without_the_hook(self):
+        path = self.launch_settings()
+        with open(path, "w") as fh:
+            json.dump({"hooks": {"SessionStart": []}}, fh)  # launched before the hook existed
+        self.assertIn("respawn orchestrator", self.refused("cycle", "ask"))
+        os.remove(path)  # started by hand
+        self.assertIn("press y twice", self.refused("cycle", "ask"))
+        self.launch_settings()
+        self.ask()
 
     def test_the_question_only_comes_when_the_gate_is_ready(self):
         fill(self.project, self.cyc(), goal="")

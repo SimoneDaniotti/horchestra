@@ -126,7 +126,9 @@ Rules:
   is ready, summarise in chat what the human is approving (they may be on
   the phone, where plan.md does not open), run `horchestra-team cycle ask`,
   and call AskUserQuestion with exactly the input it prints. Then end
-  your turn: Horchestra tells you whether the gate opened. On "Not yet", or when
+  your turn: Horchestra tells you whether the gate opened. If `cycle ask`
+  refuses for lack of the hook, do not ask with a question of your own.
+  On "Not yet", or when
   it says "not approved", settle why, then run `cycle ask` again.
   The human can also press `y` twice in the agent map, use Herdr's "Approve
   this space's cycle gate" action, or run `horchestra-team cycle approve` in

@@ -3522,10 +3522,27 @@ def check_gate(space, state):
     return gate
 
 
+def gate_hook_loaded(space):
+    """Whether the orchestrator was launched with the hook that notices an answered gate question.
+
+    Its settings file is written at each launch, so it tells what the running
+    session has: none for one started by hand, an old one until a respawn.
+    """
+    try:
+        with open(roles.settings_path(STATE_DIR, space.agent_name(ORCHESTRATOR))) as fh:
+            return GATE_COMMAND in json.dumps(json.load(fh), ensure_ascii=False)
+    except (OSError, ValueError):
+        return False
+
+
 def ask_gate(space):
     """Print the question that lets the human approve by answering it."""
     if space.team["orchestrator"].get("kind", "claude") != "claude":
         raise TeamError("only a Claude orchestrator can ask for an approval: use the map or Herdr's action")
+    if not gate_hook_loaded(space):
+        raise TeamError("this orchestrator session lacks the hook that notices the answer, so a question would "
+                        "not open the gate: ask the human to press y twice in the agent map, or to have you "
+                        "respawned first (`horchestra-team respawn orchestrator`)")
     state = active_cycle(space)
     if state is None:
         raise TeamError("no open cycle")
