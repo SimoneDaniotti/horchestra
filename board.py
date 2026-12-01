@@ -44,7 +44,7 @@ class Board:
         self.cycle = None
         self.tasks = []
         self.retro = ""
-        self.explorations = []
+        self.exploring = ""
         self.error = ""
 
     def refresh(self, panes):
@@ -55,7 +55,7 @@ class Board:
             self.cycle = cycles.active(self.root) or cycles.latest(self.root)
             self.tasks = tasks.load(self.root)["tasks"]
             self.retro = retro_text(self.root)
-            self.explorations = explore_texts(self.root)
+            self.exploring = explore_text(self.root)
             self.error = ""
         except (cycles.CycleError, retros.RetroError, explore.ExploreError, tasks.TaskError, OSError, ValueError) as exc:
             self.error = str(exc)[:100]
@@ -104,9 +104,13 @@ class Board:
         return list(self.cycle["subtasks"]) if self.cycle else []
 
 
-def explore_texts(root):
-    """One map line per open exploration."""
-    return [explore.summary(s) + " · exploratory" for s in explore.open_ones(root)]
+def explore_text(root):
+    """The map's one line for open explorations, or ""."""
+    found = explore.open_ones(root)
+    if len(found) == 1:
+        live = sum(1 for f in found[0]["findings"] if not f.get("dropped"))
+        return f"explore {found[0]['id']:03d}: {live} finding{'s' * (live != 1)} · {found[0]['title']}"
+    return f"explore: {len(found)} open" if found else ""
 
 
 def retro_text(root, now=None):
@@ -126,7 +130,9 @@ def retro_text(root, now=None):
     if not waiting:
         return ""
     n = len(waiting)
-    left = "due now" if due else f"due in {max(0.0, every - hours):.1f}h"
+    if due:
+        return f"retro due now · {n} cycle{'s' * (n != 1)}"
+    left = f"due in {max(0.0, every - hours):.1f}h"
     return f"retro: {n} closed cycle{'s' * (n != 1)} waiting · {left}"
 
 
@@ -205,6 +211,26 @@ def phase_cells(board):
     return cells
 
 
+PLAN_HEADING = {"align": "Goal", "plan": "Subtasks", "implement": "Subtasks", "verify": "Verification log"}
+
+
+def plan_heading(board, phase):
+    """Where in plan.md a phase's part starts."""
+    if phase == "plan" and cycles.size(board.cycle) == "light":
+        return "Goal"  # align happens inside plan
+    return PLAN_HEADING.get(phase)
+
+
+def phase_progress(state, phase):
+    """How far the subtasks are through `phase`, e.g. "5/7" ("" when that says nothing)."""
+    reached = {"plan": ("agreed", "assigned", "done", "verified", "reopened"),
+               "implement": ("done", "verified"), "verify": ("verified",)}.get(phase)
+    subs = state["subtasks"]
+    if not reached or not subs:
+        return ""
+    return f"{sum(1 for s in subs if s['status'] in reached)}/{len(subs)}"
+
+
 def cycle_phases(board):
     """One dict per phase for the cycle graph: title, state, skill line, chips, gate."""
     state = board.cycle
@@ -228,8 +254,9 @@ def cycle_phases(board):
             job = "grill" if light_plan else ORCH_CELL[phase]
             line = (f"orch {job}" + (f"  {line}" if line else ""))
         approve = cycles.human_gate(state, phase)
-        out.append({"key": "phase:" + phase, "phase": phase, "title": PHASE_SHORT[phase].upper(),
+        out.append({"key": "phase:" + phase, "phase": phase, "title": phase.upper(),
                     "status": status, "skill": skill, "chips": line,
+                    "progress": phase_progress(state, phase) if status == "now" else "",
                     "human": status == "now" and human, "approves": approve,
                     "gate": gate if status == "now" else ""})
     return out

@@ -196,14 +196,14 @@ def help_lines(overview):
         ("click, wheel", "select / move"),
         ("Space", "fold / unfold"),
         ("v", "cycle views"),
-        ("i", "details box"),
-        ("t", "activity plot"),
-        ("o", "tasks: move into the list (Esc back)"),
+        ("i", "details box: show / hide"),
+        ("t", "activity plot: show / hide"),
+        ("o", "tasks: show the list and move in it (Esc hides)"),
         ("c", "cycle graph: arrows pick a phase, Enter its subtasks (Esc back)"),
-        ("click", "a task, a phase box (double: plan.md) or a subtask (double: its files)"),
+        ("click", "a task, a phase box (double: its part of plan.md) or a subtask (double: its files)"),
         ("y y", "approve the cycle's gate when it waits for you"),
         ("f", "file viewer on the selected subtask, task or agent"),
-        ("b", "tasks and cycle sections"),
+        ("b", "cycle (and tasks) section: show / hide"),
         ("[ ]", "activity: shorter / longer"),
         ("z", "zoom into agent (zoetrope)"),
         ("W A S D (shift)", "dock " + ("overview" if overview else "maps") + ": top / left / bottom / right"),
@@ -298,7 +298,7 @@ class App:
         self.selected = None
         self.collapsed = set()
         self.mode = "graph" if overview else "auto"
-        self.show_details = True
+        self.show_details = overview  # the map shows only agents and cycle until asked
         self.scroll_y = 0
         self.scroll_x = 0
         self.hits = []  # [(y0, y1, x0, x1, key)] in screen coordinates
@@ -310,7 +310,7 @@ class App:
         self.styles = {}
         self.watcher = hc.EventWatcher()
         self.activity = activity.Activity()
-        self.show_activity = True
+        self.show_activity = overview
         self.window = 1  # index into activity.WINDOWS
         self.animate = animation_enabled()
         self.animating = False
@@ -321,6 +321,7 @@ class App:
         self.flows = []  # [(from key, to key or None for the parent, style, monotonic end)]
         self.board = board.Board()
         self.show_board = True
+        self.show_tasks = False
         self.focus = "map"  # or "tasks" / "cycle": arrows move in that section
         self.board_sel = {"tasks": 0, "cycle": 0}
         self.confirm = 0.0  # when `y` was first pressed
@@ -420,12 +421,25 @@ class App:
                 self.panes, self.own_pane, self.tab_id, self.collapsed, self.selected
             )
         self.order = visible_order(self.roots)
+        self.mark_blocked_tasks()
         keys = [n.key for n in self.order]
         if self.selected not in keys:
             here = [n.key for n in self.order if n.here]
             self.selected = (here or keys or [None])[0]
             for node in self.order:
                 node.selected = node.key == self.selected
+
+    def mark_blocked_tasks(self):
+        """A member with a blocked task shows it in red (the task list is hidden by default)."""
+        if self.overview:
+            return
+        blocked = {}
+        for t in self.board.tasks:
+            if t.get("state") == "blocked":
+                blocked.setdefault(t.get("role", "").lower(), []).append(t["id"])
+        for node in self.order:
+            ids = blocked.get(tokens_of(self.raw.get(node.key, {})).get(hc.TOKEN_ROLE, "").lower())
+            node.alert = ("blocked " + " ".join(f"#{n}" for n in ids)) if ids else ""
 
     def node(self, key):
         return next((n for n in self.order if n.key == key), None)
@@ -574,9 +588,7 @@ class App:
             if notice and time.monotonic() - stamp < NOTICE_SECONDS:
                 self.put(h - 1, 1, notice, attr["status:blocked"])
             else:
-                here = "this space" if self.overview else "this tab"
-                # Most important first: narrow maps cut the end of this line.
-                self.put(h - 1, 1, f"{here}  ? keys  c cycle  o tasks  f files  z zoom  wasd move  v view", attr["dim"])
+                self.put(h - 1, 1, "this space  ? keys" if self.overview else "this tab  ? keys", attr["dim"])
         self.last_draw = time.monotonic()
         self.screen.noutrefresh()
         curses.doupdate()
@@ -625,8 +637,8 @@ class App:
         if not self.show_board or self.overview or not b.root:
             return out
         items = b.task_items()
-        if items:
-            title = "TASKS" + ("  ↑↓ move · Esc back" if self.focus == "tasks" else "  o")
+        if items and self.show_tasks:
+            title = "TASKS" + ("  ↑↓ move · Esc hide" if self.focus == "tasks" else "  o")
             out.append(("── " + title + " " + "─" * w, attr["accent"] if self.focus == "tasks" else attr["dim"],
                         "board:tasks"))
             sel = min(self.board_sel["tasks"], len(items) - 1)
@@ -642,16 +654,14 @@ class App:
                         out.append((" " + part, style, f"task:{i}"))
         if b.cycle:
             c = b.cycle
-            title = f"CYCLE {c['id']:03d} · {cycles_size(c)} · {c['title']}"
-            title += "  ↑↓ move · Esc back" if self.focus == "cycle" else "  c"
+            title = f"CYCLE {c['id']:03d} · {cycles_size(c)}" + (" · closed" if c["phase"] == "closed" else "")
             out.append(("── " + board.fit(title, w - 4) + " " + "─" * w,
                         attr["accent"] if self.focus == "cycle" else attr["dim"], "board:cycle"))
-            gate, human = b.gate()
-            if human:
-                out.append((" " + board.fit(gate + " · y y approves", w - 2), attr["needs"]))
-            else:
-                out.append((" " + board.fit(gate, w - 2), attr["dim"]))
-            if b.retro:
+            if b.gate()[1]:
+                # Above the graph: a short pane cuts the bottom, never this.
+                what = cycles_gate(c).split(" (")[0]
+                out.append((" " + board.fit(f"! approve {what}: y y", w - 2), attr["needs"]))
+            if b.retro and "due in" not in b.retro:
                 out.append((" " + board.fit(b.retro, w - 2), attr["dim"]))
             phases = board.cycle_phases(b)
             keys = [p["key"] for p in phases]
@@ -673,10 +683,8 @@ class App:
                 for i, s in enumerate(subs[:BOARD_SUBTASK_ROWS]):
                     line = board.fit(f"{s['n']} {s['owner']:<10}{s['status']:<9}{s['deliverable']}", w - 2)
                     out.append((" " + line, curses.A_REVERSE if i == sel else 0, f"sub:{i}"))
-        if b.explorations:
-            out.append(("── EXPLORE " + "─" * w, attr["dim"]))
-            for line in b.explorations:
-                out.append((" " + board.fit(line, w - 2), attr["dim"]))
+        if b.exploring:
+            out.append((" " + board.fit(b.exploring, w - 2), attr["dim"]))
         if b.error:
             out.append((" " + board.fit(b.error, w - 2), attr["status:blocked"]))
         return out
@@ -911,7 +919,8 @@ class App:
                 return ["subtask", str(subs[min(self.board_sel["cycle"], len(subs) - 1)]["n"])]
         elif self.focus == "cycle":
             plan = board.plan_rel(b)
-            return [plan] if plan else []
+            heading = board.plan_heading(b, (self.cycle_phase or "").partition(":")[2]) if plan else None
+            return [plan] + (["--heading", heading] if heading else []) if plan else []
         elif self.focus == "tasks":
             items = b.task_items()
             if items:
@@ -1018,6 +1027,8 @@ class App:
         if key in (ord("o"), ord("c")):
             section = "tasks" if key == ord("o") else "cycle"
             self.focus = "map" if self.focus == section else section
+            if section == "tasks":
+                self.show_tasks = self.focus == "tasks"
             self.cycle_sub = False
             self.show_board = True
             return True
@@ -1025,6 +1036,8 @@ class App:
             if self.focus == "cycle" and self.cycle_sub:
                 self.cycle_sub = False
             else:
+                if self.focus == "tasks":
+                    self.show_tasks = False
                 self.focus = "map"
             return True
         if self.focus == "cycle" and not self.cycle_sub:

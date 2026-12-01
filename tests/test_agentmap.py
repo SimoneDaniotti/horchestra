@@ -121,8 +121,10 @@ class ActivityLanesTest(unittest.TestCase):
         for _ in range(9):
             app.handle(ord("]"))
         self.assertEqual(app.window, len(agentmap.activity.WINDOWS) - 1)
+        self.assertFalse(app.show_activity)  # hidden until asked for
         app.handle(ord("t"))
-        self.assertFalse(app.show_activity)
+        self.assertTrue(app.show_activity)
+        self.assertTrue(agentmap.App(None, overview=True).show_activity)
 
     def test_lane_window_keeps_the_selected_lane_visible(self):
         app = app_with(self.panes[:2])

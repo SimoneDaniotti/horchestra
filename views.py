@@ -40,7 +40,7 @@ class NodeView:
     """Display data for one agent, independent of Herdr's JSON."""
 
     __slots__ = ("key", "name", "kind", "status", "detail", "needs", "here",
-                 "selected", "collapsed", "children", "parent")
+                 "selected", "collapsed", "children", "parent", "alert")
 
     def __init__(self, key, name, kind, status, detail="", needs=False, here=False):
         self.key = key
@@ -49,6 +49,7 @@ class NodeView:
         self.status = status if status in STATUS else "unknown"
         self.detail = detail
         self.needs = needs
+        self.alert = ""  # e.g. a blocked task: shown in red
         self.here = here
         self.selected = False
         self.collapsed = False
@@ -118,6 +119,19 @@ def _fit(text, width):
     return text if len(text) <= width else text[: max(0, width - 1)] + "…"
 
 
+def shown_detail(node):
+    """(text, style) worth showing unasked: only what someone has to act on."""
+    if node.needs:
+        return "! " + node.detail, "needs"
+    if node.alert:
+        return "! " + node.alert, "needs"
+    if node.status == "blocked":
+        return node.detail, "status:blocked"
+    if node.kind == "space":
+        return node.detail, "dim"
+    return "", None
+
+
 def _border_style(node):
     if node.selected:
         return "sel_here" if node.here else "sel"
@@ -150,8 +164,9 @@ def render_compact(roots, width):
         name = node.name + (f" +{node.hidden_count()}" if node.collapsed and node.children else "")
         canvas.put(y, x + 4, _fit(name, width - x - 4), "selname" if node.selected else "name")
         rest = width - (x + 5 + len(name))
-        if node.detail and rest > 3:
-            canvas.put(y, x + 5 + len(name), _fit(node.detail, rest), "needs" if node.needs else "dim")
+        detail, style = shown_detail(node)
+        if detail and rest > 3:
+            canvas.put(y, x + 5 + len(name), _fit(detail, rest), style)
         boxes[node.key] = (y, y, 0, width - 1)
         y += 1
         child_prefix = "" if depth == 0 else prefix + ("   " if last else "│  ")
@@ -182,12 +197,12 @@ def _card(canvas, node, y, x, w):
     canvas.put(y + 1, x + 4, _fit(node.name, name_w), "selname" if node.selected else "name")
     canvas.put(y + 1, x + w - 1 - len(right) - 1, right, "status:" + node.status)
     canvas.put(y + 1, x + w - 1, "│", style)
-    # Line 2: needs-you, reported status, task, or title.
-    detail = ("! " + node.detail) if node.needs else node.detail
-    canvas.put(y + 2, x, "│", style)
-    canvas.put(y + 2, x + 1, " " * inner, None)
-    canvas.put(y + 2, x + 2, _fit(detail, inner - 2), "needs" if node.needs else "dim")
-    canvas.put(y + 2, x + w - 1, "│", style)
+    # Line 2, only when someone has to act: needs-you, a blocked task or agent.
+    detail, detail_style = shown_detail(node)
+    rows = 4 if detail else 3
+    if detail:
+        canvas.put(y + 2, x, "│" + " " * inner + "│", style)
+        canvas.put(y + 2, x + 2, _fit(detail, inner - 2), detail_style)
     # Bottom: a tee where the child rail leaves, or a folded count.
     bottom = "╰" + "─" * inner + "╯"
     if node.shown_children():
@@ -195,7 +210,8 @@ def _card(canvas, node, y, x, w):
     elif node.collapsed and node.children:
         tag = f" +{node.hidden_count()} "
         bottom = "╰─" + tag + "─" * max(0, inner - 1 - len(tag)) + "╯"
-    canvas.put(y + 3, x, bottom, style)
+    canvas.put(y + rows - 1, x, bottom, style)
+    return rows
 
 
 def render_cards(roots, width):
@@ -203,9 +219,9 @@ def render_cards(roots, width):
 
     def walk(node, x, y):
         w = max(12, width - x)
-        _card(canvas, node, y, x, w)
-        boxes[node.key] = (y, y + 3, x, x + w - 1)
-        y += 4
+        rows = _card(canvas, node, y, x, w)
+        boxes[node.key] = (y, y + rows - 1, x, x + w - 1)
+        y += rows
         kids = node.shown_children()
         rail = x + 1
         last_join = y
@@ -319,57 +335,43 @@ def _graph_box(canvas, node, y, x, w):
     status = f"{glyph} {word}"
     if node.needs:
         status = "! needs you"
+    elif node.alert:
+        status = "! " + node.alert
     elif node.collapsed and node.children:
         status += f" +{node.hidden_count()}"
     status = _fit(status, inner)
     canvas.put(y + 2, x, "│" + " " * inner + "│", style)
     canvas.put(y + 2, x + 1 + (inner - len(status)) // 2, status,
-               "needs" if node.needs else "status:" + node.status)
+               "needs" if node.needs or node.alert else "status:" + node.status)
     canvas.put(y + 3, x, "╰" + "─" * inner + "╯", style)
 
 
 # ---- cycle graph ------------------------------------------------------------
 
-CYCLE_BOX_ROWS = 5  # side by side, every box has the same height
+CYCLE_BOX_ROWS = 3  # side by side
+CYCLE_STACK_ROWS = 2  # stacked: just the titled frame
 CYCLE_MIN_BOX = 18  # narrower than this per box, the phases stack vertically
 
 
-def _cycle_lines(item, inner, wrap_chips):
-    """[(text, style)] inside a phase box: skill, who holds what, the human's part."""
-    lines = [(item["skill"], "dim")]
-    chips = item["chips"] or ("—" if item["status"] == "done" else "")
-    if chips:
-        if wrap_chips:
-            row = ""
-            for part in chips.split("  "):
-                if row and len(row) + 2 + len(part) > inner - 2:
-                    lines.append((row, None))
-                    row = part
-                else:
-                    row = f"{row}  {part}" if row else part
-            lines.append((row, None))
-        else:
-            lines.append((chips, None))
-    if item["human"]:
-        lines.append(("! approve: y y", "needs"))
-    elif item["approves"] and item["status"] != "done":
-        lines.append((f"you approve {item['approves'].split(' (')[0]}", "dim"))
-    return lines
-
-
-def _cycle_box(canvas, item, y, x, w, selected, lines, rows):
+def _cycle_box(canvas, item, y, x, w, selected, rows):
+    """A phase: its name, and on the right the subtasks done or the human's turn."""
     style = "sel_here" if selected and item["status"] == "now" else "sel" if selected else \
         "here" if item["status"] == "now" else "border"
     inner = w - 2
     glyph = {"done": "✓", "now": "◉", "next": "○"}[item["status"]]
     canvas.put(y, x, "╭" + "─" * inner + "╮", style)
-    canvas.put(y, x + 2, _fit(f" {glyph} {item['title']} ", inner - 2), "selname" if selected else "name")
+    title = _fit(f" {glyph} {item['title']} ", inner - 2)
+    canvas.put(y, x + 2, title, "selname" if selected else "name")
     for i in range(1, rows - 1):
         canvas.put(y + i, x, "│" + " " * inner + "│", style)
-        if i - 1 < len(lines):
-            text, text_style = lines[i - 1]
-            canvas.put(y + i, x + 2, _fit(text, inner - 2), text_style)
     canvas.put(y + rows - 1, x, "╰" + "─" * inner + "╯", style)
+    note, note_style = ("! y y", "needs") if item["human"] else (item["progress"], "name")
+    if not note:
+        return
+    if rows > 2:
+        canvas.put(y + 1, x + 2, _fit(note, inner - 2), note_style)
+    elif len(title) + len(note) + 4 <= inner:
+        canvas.put(y, x + w - len(note) - 4, f" {note} ", note_style)
 
 
 def render_cycle(phases, width, selected=None):
@@ -388,25 +390,23 @@ def render_cycle(phases, width, selected=None):
     if across >= CYCLE_MIN_BOX:
         for i, item in enumerate(phases):
             x = 1 + i * (across + gap)
-            lines = _cycle_lines(item, across - 2, wrap_chips=False)[:CYCLE_BOX_ROWS - 2]
-            _cycle_box(canvas, item, 0, x, across, item["key"] == selected, lines, CYCLE_BOX_ROWS)
+            _cycle_box(canvas, item, 0, x, across, item["key"] == selected, CYCLE_BOX_ROWS)
             boxes[item["key"]] = (0, CYCLE_BOX_ROWS - 1, x, x + across - 1)
             if i:
-                canvas.put(2, x - gap, "─" * (gap - 1) + "▶", "dim")
-                canvas.edges.append((item["key"], [(2, x - gap + j) for j in range(gap)]))
+                canvas.put(1, x - gap, "─" * (gap - 1) + "▶", "dim")
+                canvas.edges.append((item["key"], [(1, x - gap + j) for j in range(gap)]))
         return canvas, boxes
     w = max(12, width - 2)
     y = 0
     for i, item in enumerate(phases):
-        lines = _cycle_lines(item, w - 2, wrap_chips=True)
-        rows = len(lines) + 2
+        rows = CYCLE_STACK_ROWS
         if i:
             mid = 1 + w // 2
             canvas.put(y - 1, mid, "▼", "dim")
             canvas.edges.append((item["key"], [(y - 1, mid)]))
-        _cycle_box(canvas, item, y, 1, w, item["key"] == selected, lines, rows)
+        _cycle_box(canvas, item, y, 1, w, item["key"] == selected, rows)
         boxes[item["key"]] = (y, y + rows - 1, 1, w)
-        y += rows + 1
+        y += rows  # the arrow sits in the bottom border
     return canvas, boxes
 
 

@@ -57,7 +57,9 @@ class ExploreStateTest(unittest.TestCase):
         self.assertEqual(explore.pick(self.root)["id"], 2)
         with self.assertRaisesRegex(explore.ExploreError, "closed"):
             explore.pick(self.root, 1)
-        self.assertEqual(board.explore_texts(self.root), ['exploration 002 "b": 0 findings, 0 tasks · exploratory'])
+        self.assertEqual(board.explore_text(self.root), "explore 002: 0 findings · b")
+        explore.start(self.root, "c")
+        self.assertEqual(board.explore_text(self.root), "explore: 2 open")
 
     def test_a_seeded_cycle_lists_the_claims_and_align_must_name_each(self):
         seed = {"explore": 3, "title": "labels", "findings": [{"n": 1, "text": "dups", "evidence": "x"},

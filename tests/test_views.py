@@ -33,6 +33,10 @@ class RenderTest(unittest.TestCase):
         self.assertGreater(boxes["s"][2], boxes["o"][2])  # child indented
         self.assertGreater(boxes["t"][2], boxes["q"][2])
         self.assertIn("! which API?", canvas.text())
+        calm = views.NodeView("x", "calm", "claude", "working", "a long status nobody can read")
+        canvas, boxes = views.render_cards([calm], 34)
+        self.assertNotIn("long status", canvas.text())
+        self.assertEqual(boxes["x"][:2], (0, 2))
 
     def test_folding_hides_descendants(self):
         o, s, q, t = team()

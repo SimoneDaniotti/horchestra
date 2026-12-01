@@ -150,8 +150,10 @@ class BoardTest(unittest.TestCase):
         app.board.refresh(self.panes)
         text = "\n".join("".join(r[1] for r in line[1]) if line[0] == "runs" else line[0]
                           for line in app.board_lines(70))
-        self.assertIn("TASKS", text)
-        self.assertIn("CYCLE 001 · light · q-values", text)
+        self.assertNotIn("TASKS", text)  # hidden until `o`
+        self.assertNotIn("needs:", text)  # the gate only when it is the human's turn
+        self.assertFalse(app.show_details or app.show_activity)
+        self.assertIn("CYCLE 001 · light", text)
         self.assertIn("◉ PLAN", text)
         app.handle(ord("c"))
         self.assertEqual(app.focus, "cycle")
@@ -169,13 +171,50 @@ class BoardTest(unittest.TestCase):
         boxes = [k for line in app.board_lines(70) if line[0] == "runs" for _, _, k in line[2]]
         self.assertIn("phase:verify", boxes)
         with mock.patch.object(app, "view") as view:
-            app.click_board("phase:plan", double=True)
+            app.click_board("phase:verify", double=True)
             view.assert_called_once()  # double-click: plan.md in the file viewer
+        self.assertEqual(app.view_args(), [board.plan_rel(app.board), "--heading", "Verification log"])
+        app.click_board("phase:plan", double=False)
+        self.assertEqual(app.view_args()[-1], "Goal")  # light: align happens inside plan
         self.assertTrue(app.click_board("phase:verify", double=False))
         self.assertEqual((app.focus, app.cycle_phase, app.cycle_sub), ("cycle", "phase:verify", False))
         app.click_board("task:0", double=False)
         self.assertEqual((app.focus, app.board_sel["tasks"]), ("tasks", 0))
         self.assertFalse(app.click_board("w1:p2", double=False))  # an agent: the map handles it
+        app.handle(27)
+        self.assertFalse(app.show_tasks)
+
+    def test_the_map_asks_for_the_approval_only_when_it_waits(self):
+        cycles.start(self.root, "q", size="full")
+        app = agentmap.App(None)
+        app.styles = collections.defaultdict(int)
+
+        def text():
+            app.board.refresh(self.panes)
+            return "\n".join("".join(r[1] for r in line[1]) if line[0] == "runs" else line[0]
+                             for line in app.board_lines(34))
+        self.assertNotIn("approve", text())
+        fill(self.root, cycles.load(self.root, 1), goal="g", decisions="d")
+        self.assertIn("! approve the alignment: y y", text())
+        self.assertIn("! y y", text().split("ALIGN")[1].splitlines()[0])
+        with cycles.editing(self.root, 1) as st:
+            cycles.set_phase(st, "plan")
+            cycles.add_subtask(st, "econ", "a", "c")
+            cycles.add_subtask(st, "econ", "b", "c")
+            cycles.set_phase(st, "implement")
+            st["subtasks"][0]["status"] = "done"
+        self.assertIn("1/2", text().split("IMPLEMENT")[1].splitlines()[0])
+
+    def test_a_blocked_task_marks_its_agent(self):
+        tasks.add(self.root, "econ", "rows")
+        tasks.close(self.root, 1, "blocked", "no data")
+        app = agentmap.App(None)
+        app.own_pane = ""  # the tests may run inside a Herdr pane with one of these ids
+        app.panes = [dict(p, agent="claude", tokens={"agentmap_role": p["label"][5:]}) for p in self.panes]
+        app.board.refresh(self.panes)
+        app.rebuild()
+        self.assertEqual({n.name: n.alert for n in app.order}, {"econ": "blocked #1", "orchestrator": ""})
+        self.assertIn("! blocked #1", agentmap.views.render_cards(app.roots, 34)[0].text())
 
 
 class ViewTest(JourneyCase):
@@ -207,6 +246,8 @@ class ViewTest(JourneyCase):
         env = self.env_of(argv)
         self.assertEqual((env["HERDR_FILE_VIEWER_ROOT"], env["HERDR_FILE_VIEWER_OPEN"]),
                          (self.project, "README.md:3"))
+        self.ok("view", "README.md", "--heading", "Goal")
+        self.assertEqual(self.env_of(self.calls[-1])["HERDR_FILE_VIEWER_HEADING"], "Goal")
         self.ok("view", "econ")
         self.assertNotIn("HERDR_FILE_VIEWER_OPEN", self.env_of(self.calls[-1]))
         self.assertIn("not a member, `factory`", self.run_team("view", "nope.txt")[2])
