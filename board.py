@@ -44,7 +44,7 @@ class Board:
         self.cycle = None
         self.tasks = []
         self.retro = ""
-        self.exploring = ""
+        self.explorations = []
         self.error = ""
 
     def refresh(self, panes):
@@ -55,7 +55,7 @@ class Board:
             self.cycle = cycles.active(self.root) or cycles.latest(self.root)
             self.tasks = tasks.load(self.root)["tasks"]
             self.retro = retro_text(self.root)
-            self.exploring = explore_text(self.root)
+            self.explorations = explore.open_ones(self.root)
             self.error = ""
         except (cycles.CycleError, retros.RetroError, explore.ExploreError, tasks.TaskError, OSError, ValueError) as exc:
             self.error = str(exc)[:100]
@@ -104,13 +104,56 @@ class Board:
         return list(self.cycle["subtasks"]) if self.cycle else []
 
 
-def explore_text(root):
-    """The map's one line for open explorations, or ""."""
-    found = explore.open_ones(root)
-    if len(found) == 1:
-        live = sum(1 for f in found[0]["findings"] if not f.get("dropped"))
-        return f"explore {found[0]['id']:03d}: {live} finding{'s' * (live != 1)} · {found[0]['title']}"
-    return f"explore: {len(found)} open" if found else ""
+EXPLORE_GLYPH = {"exploring": "◉", "handed off": "→", "in cycle": "●"}
+
+
+def explorers(board, number):
+    """Who works on an exploration now."""
+    return list(dict.fromkeys(t.get("role", "?") for t in board.tasks
+                              if t.get("explore") == number and t.get("state") in tasks.ACTIVE))
+
+
+def explore_items(board):
+    """One dict per open exploration, for the map's EXPLORE block."""
+    out = []
+    for state in board.explorations:
+        stage = explore.stage(state)
+        live = sum(1 for f in state["findings"] if not f.get("dropped"))
+        if stage == "exploring":
+            who = ", ".join(explorers(board, state["id"])) or "nobody on it"
+            note = f"{who} · {live} finding{'s' * (live != 1)}"
+        elif stage == "handed off":
+            note = "handed off · needs a cycle"
+        else:
+            note = f"being checked in cycle {explore.current_cycles(state)[-1]:03d}"
+        out.append({"key": f"explore:{state['id']}", "title": f"{state['id']:03d} {state['title']}",
+                    "status": "now" if stage == "exploring" else "next", "glyph": EXPLORE_GLYPH[stage],
+                    "note": note, "human": False})
+    return out
+
+
+def explore_fields(board, number):
+    """(label, text) pairs for the details box of one exploration."""
+    state = next((s for s in board.explorations if s["id"] == number), None)
+    if state is None:
+        return []
+    fields = [("stage", f"{explore.stage(state)} · nothing here is final"),
+              ("who", ", ".join(explorers(board, number)) or "nobody")]
+    kept = explore.sections(board.root, state)
+    for key, label in (("question", "asks"), ("handoff", "handoff")):
+        text = " ".join(cycles.COMMENT_RE.sub("", kept.get(key) or "").split())
+        if text:
+            fields.append((label, text))
+    return fields + [(f"F{f['n']}", f["text"]) for f in state["findings"] if not f.get("dropped")]
+
+
+def explore_view(board, number):
+    """`horchestra-team view` arguments for an exploration's findings.md."""
+    state = next((s for s in board.explorations if s["id"] == number), None)
+    if state is None:
+        return []
+    heading = "Findings" if explore.stage(state) == "exploring" else "Handoff"
+    return [os.path.relpath(explore.doc_path(board.root, state), board.root), "--heading", heading]
 
 
 def retro_text(root, now=None):

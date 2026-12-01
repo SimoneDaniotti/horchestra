@@ -43,6 +43,7 @@ TOGGLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "toggle.py")
 TEAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "team.py")
 BOARD_TASK_ROWS = 6  # task lines shown in the tasks section
 BOARD_SUBTASK_ROWS = 6
+BOARD_EXPLORE_BOXES = 3  # explorations shown at once
 BOARD_TASK_OPEN_ROWS = 6  # lines the selected task may wrap over
 BOARD_TASK_LINES = 3  # lines every other task may wrap over
 CONFIRM_SECONDS = 5.0  # the second `y` must come within this to approve
@@ -202,10 +203,11 @@ def help_lines(overview):
         ("t", "activity plot: show / hide"),
         ("o", "tasks: show the list and move in it (Esc hides)"),
         ("c", "cycle graph: arrows pick a phase, Enter its subtasks (Esc back)"),
+        ("x", "explorations: arrows pick one, Enter reads its findings (Esc back)"),
         ("click", "a task, a phase box (double: its part of plan.md) or a subtask (double: its files)"),
         ("y y", "approve the cycle's gate when it waits for you"),
         ("f", "file viewer on the selected subtask, task or agent"),
-        ("b", "cycle (and tasks) section: show / hide"),
+        ("b", "cycle, explore (and tasks) sections: show / hide"),
         ("[ ]", "activity: shorter / longer"),
         ("z", "zoom into agent (zoetrope)"),
         ("W A S D (shift)", "dock " + ("overview" if overview else "maps") + ": top / left / bottom / right"),
@@ -324,8 +326,8 @@ class App:
         self.board = board.Board()
         self.show_board = True
         self.show_tasks = False
-        self.focus = "map"  # or "tasks" / "cycle": arrows move in that section
-        self.board_sel = {"tasks": 0, "cycle": 0}
+        self.focus = "map"  # or "tasks" / "cycle" / "explore": arrows move in that section
+        self.board_sel = {"tasks": 0, "cycle": 0, "explore": 0}
         self.confirm = 0.0  # when `y` was first pressed
         self.cycle_phase = None  # selected phase box ("phase:<name>") in the cycle graph
         self.cycle_sub = False  # Enter on a phase: arrows move through its subtasks
@@ -839,8 +841,20 @@ class App:
                 for i, s in enumerate(subs[:BOARD_SUBTASK_ROWS]):
                     line = board.fit(f"{s['n']} {s['owner']:<10}{s['status']:<9}{s['deliverable']}", w - 2)
                     out.append((" " + line, curses.A_REVERSE if i == sel else 0, f"sub:{i}"))
-        if b.exploring:
-            out.append((" " + board.fit(b.exploring, w - 2), attr["dim"]))
+        items = board.explore_items(b)
+        title = "EXPLORE" + (" · not decided" if items else " · none open")
+        out.append(("── " + board.fit(title, w - 4) + " " + "─" * w,
+                    attr["accent"] if self.focus == "explore" else attr["dim"], "board:explore"))
+        sel = max(0, min(self.board_sel["explore"], len(items) - 1))
+        start = max(0, sel - BOARD_EXPLORE_BOXES + 1)
+        shown = items[start:start + BOARD_EXPLORE_BOXES]
+        selected = items[sel]["key"] if items and self.focus == "explore" else None
+        canvas, boxes = views.render_explore(shown, w, selected)
+        for y in range(len(canvas.rows)):
+            spots = [(x0, x1, key) for key, (y0, y1, x0, x1) in boxes.items() if y0 <= y <= y1]
+            out.append(("runs", canvas.runs(y), spots))
+        if len(items) > len(shown):
+            out.append((f" +{len(items) - len(shown)} more: x, then ↑ ↓", attr["dim"], "board:explore"))
         if b.error:
             out.append((" " + board.fit(b.error, w - 2), attr["status:blocked"]))
         return out
@@ -899,7 +913,7 @@ class App:
 
     def draw_details(self, y, rows, w):
         attr = self.styles
-        if self.focus in ("tasks", "cycle"):
+        if self.focus in ("tasks", "cycle", "explore"):
             return self.draw_board_details(y, rows, w)
         node = self.node(self.selected)
         pane = self.raw.get(self.selected, {})
@@ -951,6 +965,10 @@ class App:
             items = self.board.task_items()
             item = items[min(self.board_sel["tasks"], len(items) - 1)] if items else None
             title, fields = (f" task #{item['id']} ", board.task_fields(item)) if item else (" tasks ", [])
+        elif self.focus == "explore":
+            n = self.explore_selected()
+            title = f" exploration {n:03d} · double-click: findings.md " if n else " explore "
+            fields = board.explore_fields(self.board, n) or [("", "no open exploration")]
         elif not self.cycle_sub:
             phase = (self.cycle_phase or "phase:").split(":", 1)[1]
             title = f" {phase} · double-click: plan.md · Enter: subtasks "
@@ -1066,6 +1084,11 @@ class App:
         self.flash((lines[-1] if lines else "approved")[:200])
         self.refresh()
 
+    def explore_selected(self):
+        """The number of the selected exploration, or None."""
+        found = self.board.explorations
+        return found[max(0, min(self.board_sel["explore"], len(found) - 1))]["id"] if found else None
+
     def view_args(self):
         """What `horchestra-team view` should open for the current selection."""
         b = self.board
@@ -1077,6 +1100,8 @@ class App:
             plan = board.plan_rel(b)
             heading = board.plan_heading(b, (self.cycle_phase or "").partition(":")[2]) if plan else None
             return [plan] + (["--heading", heading] if heading else []) if plan else []
+        elif self.focus == "explore":
+            return board.explore_view(b, self.explore_selected())
         elif self.focus == "tasks":
             items = b.task_items()
             if items:
@@ -1174,6 +1199,13 @@ class App:
             self.cycle_sub = False
             if double:
                 self.view()  # the plan, rendered in the file viewer
+        elif kind == "explore":
+            self.focus = "explore"
+            self.cycle_sub = False
+            ids = [s["id"] for s in self.board.explorations]
+            self.board_sel["explore"] = ids.index(int(value)) if int(value) in ids else 0
+            if double:
+                self.view()  # its findings, rendered in the file viewer
         elif kind == "sub":
             self.focus = "cycle"
             self.cycle_sub = True
@@ -1195,8 +1227,8 @@ class App:
             return True
         if key == ord("q"):
             return False
-        if key in (ord("o"), ord("c")):
-            section = "tasks" if key == ord("o") else "cycle"
+        if key in (ord("o"), ord("c"), ord("x")):
+            section = {ord("o"): "tasks", ord("c"): "cycle", ord("x"): "explore"}[key]
             self.focus = "map" if self.focus == section else section
             if section == "tasks":
                 self.show_tasks = self.focus == "tasks"
@@ -1223,6 +1255,9 @@ class App:
             if key in (curses.KEY_ENTER, 10, 13) and self.board.subtask_items():
                 self.cycle_sub = True
                 return True
+        if self.focus == "explore" and key in (curses.KEY_ENTER, 10, 13):
+            self.view()
+            return True
         if key == ord("y"):
             self.approve()
             return True
@@ -1235,7 +1270,8 @@ class App:
             return True
         if self.focus != "map" and key in (curses.KEY_UP, curses.KEY_DOWN, ord("w"), ord("s"), ord("k"), ord("j")):
             step = -1 if key in (curses.KEY_UP, ord("w"), ord("k")) else 1
-            count = len(self.board.task_items() if self.focus == "tasks" else self.board.subtask_items())
+            count = len({"tasks": self.board.task_items, "cycle": self.board.subtask_items,
+                         "explore": lambda: self.board.explorations}[self.focus]())
             self.board_sel[self.focus] = max(0, min(count - 1, self.board_sel[self.focus] + step))
             return True
         if key in (curses.KEY_UP, ord("w"), ord("k")):

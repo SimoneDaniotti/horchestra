@@ -1,4 +1,4 @@
-"""Explorations: the team tries ideas outside any cycle.
+"""Explorations: the team's other way of working, outside any cycle.
 
 An exploration runs beside the cycle, with members that have no open cycle
 work. Nothing it finds is decided: each finding is a claim, unconfirmed until
@@ -6,6 +6,11 @@ a full cycle started from it (`cycle start --from-explore N`) confirms it with
 an acceptance check. Code written while exploring goes in the exploration's
 scratch folder and is never imported by the project; a cycle rewrites what it
 keeps, test first.
+
+An exploration ends in a handoff: the Handoff section of its findings.md says
+what was found, how sure it is and what a cycle must check. Handing off stops
+the exploring; only a cycle started from it makes anything final. That cycle's
+close closes the exploration.
 
 State lives in `.orchestra/explore/<NNN>.json`; `docs/explore/<NNN>-<slug>/findings.md`
 is rendered from it, with free-text sections (Question, Notes) between the
@@ -24,9 +29,11 @@ import cycles
 FOLDER = os.path.join(".orchestra", "explore")
 DOCS = os.path.join("docs", "explore")
 SCRATCH = "scratch"
-SECTIONS = (("question", "Question"), ("notes", "Notes"))
+SECTIONS = (("question", "Question"), ("handoff", "Handoff"), ("notes", "Notes"))
 HINTS = {
     "question": "What we are exploring and why: the idea, the doubt, or the lead.",
+    "handoff": "For the cycle: what we found and how sure we are, what it must check and how, "
+               "what not to trust or reuse, and what we leave open.",
     "notes": "Dead ends, leads not followed yet, and what a cycle would need to settle.",
 }
 SCRATCH_README = """# Scratch
@@ -71,14 +78,38 @@ def open_ones(root):
     return [s for s in (load(root, n) for n in numbers(root)) if not s.get("closed")]
 
 
-def pick(root, number=None, open_only=True):
-    """Exploration `number`, or the only open one when none is given."""
+def stage(state):
+    """"exploring", "handed off" (waits for a cycle), "in cycle" or "closed"."""
+    if state.get("closed"):
+        return "closed"
+    if not state.get("handed_off"):
+        return "exploring"
+    return "in cycle" if current_cycles(state) else "handed off"
+
+
+def current_cycles(state):
+    """The cycles started from the present handoff (a resumed exploration gets a new one)."""
+    return [c["cycle"] for c in state.get("cycles", []) if c.get("round") == state.get("round")]
+
+
+def check_working(state):
+    """Refuse work on an exploration that is closed or handed off."""
+    where = stage(state)
+    if where != "exploring":
+        raise ExploreError(f"exploration {state['id']:03d} is {where}; to go on exploring, "
+                           f"`horchestra-team explore resume {state['id']}`")
+
+
+def pick(root, number=None, open_only=True, working=False):
+    """Exploration `number`, or the only open one when none is given (`working`: not handed off)."""
     if number is not None:
         state = load(root, number)
+        if working:
+            check_working(state)
         if open_only and state.get("closed"):
             raise ExploreError(f"exploration {number:03d} is closed")
         return state
-    found = open_ones(root)
+    found = [s for s in open_ones(root) if not working or stage(s) == "exploring"]
     if not found:
         raise ExploreError("no open exploration (`horchestra-team explore start \"<title>\"`)")
     if len(found) > 1:
@@ -143,7 +174,8 @@ def start(root, title, now=None):
     with _locked(root):
         found = numbers(root)
         state = {"id": (found[-1] + 1) if found else 1, "title": title, "slug": cycles.slug(title),
-                 "started": cycles.stamp(now), "closed": None, "findings": [], "tasks": [], "cycles": []}
+                 "started": cycles.stamp(now), "closed": None, "handed_off": None,
+                 "round": 0, "findings": [], "tasks": [], "cycles": []}
         log(state, "started", now)
         _write(root, state)
     scratch = scratch_path(root, state)
@@ -154,8 +186,7 @@ def start(root, title, now=None):
 
 
 def add_finding(state, text, evidence="", by="", now=None):
-    if state.get("closed"):
-        raise ExploreError(f"exploration {state['id']:03d} is closed")
+    check_working(state)
     text = " ".join(str(text).split())
     if not text:
         raise ExploreError("say what the finding is")
@@ -168,6 +199,7 @@ def add_finding(state, text, evidence="", by="", now=None):
 
 def drop_finding(state, n, why, now=None):
     """Mark a finding as wrong or not worth a cycle (kept in the record)."""
+    check_working(state)
     finding = next((f for f in state["findings"] if f["n"] == n), None)
     if finding is None:
         raise ExploreError(f"exploration {state['id']:03d} has no finding F{n}")
@@ -189,9 +221,40 @@ def chosen(state, wanted=None):
     return [by_n[n] for n in wanted]
 
 
-def close(state, now=None):
+def close(state, why="closed", now=None):
     state["closed"] = cycles.stamp(now)
-    log(state, "closed", now)
+    log(state, why, now)
+
+
+def missing(root, state):
+    """What the handoff still needs."""
+    kept = sections(root, state)
+    out = [f"the {name} section of findings.md is empty" for key, name in SECTIONS
+           if key != "notes" and not cycles.filled(kept.get(key))]
+    live = [f for f in state["findings"] if not f.get("dropped")]
+    if not live:
+        out.append("there is no finding to hand off")
+    bare = [f"F{f['n']}" for f in live if not f.get("evidence")]
+    if bare:
+        out.append(f"{', '.join(bare)} without evidence (record it again with --evidence and drop the old one)")
+    return out
+
+
+def hand_off(state, now=None):
+    """Stop exploring: what was found now waits for a cycle."""
+    state["handed_off"], state["closed"] = cycles.stamp(now), None
+    state["round"] = state.get("round", 0) + 1
+    log(state, "handed off", now)
+
+
+def resume(state, now=None):
+    if stage(state) == "exploring":
+        raise ExploreError(f"exploration {state['id']:03d} is already exploring")
+    if stage(state) == "in cycle":
+        raise ExploreError(f"exploration {state['id']:03d} is in cycle {current_cycles(state)[-1]:03d}; "
+                           "what that cycle takes from it stays as handed off (start another exploration)")
+    state["handed_off"] = state["closed"] = None
+    log(state, "resumed", now)
 
 
 # ---- findings.md -------------------------------------------------------------
@@ -213,7 +276,9 @@ def finding_line(f, seeded=()):
 
 
 def render(root, state, kept):
-    when = f"Started: {state['started']}" + (f" · Closed: {state['closed']}" if state.get("closed") else "")
+    when = f"Started: {state['started']}" + "".join(
+        f" · {label}: {state[key]}" for label, key in (("Handed off", "handed_off"), ("Closed", "closed"))
+        if state.get(key)) + f" · Stage: {stage(state)}"
     out = [f"# Exploration {state['id']:03d}: {state['title']}", "", when, "",
            "Exploratory: nothing here is decided. Each finding is a claim until a full cycle "
            f"started from it (`horchestra-team cycle start --from-explore {state['id']}`) confirms it. "
@@ -237,6 +302,7 @@ def render(root, state, kept):
     out += [finding_line(f, seeded.get(f["n"], ())) for f in state["findings"]] or [
         "None yet (`horchestra-team explore finding \"...\" --evidence \"...\"`)."]
     out.append("")
+    out += section("handoff", "Handoff")
     out += section("notes", "Notes")
     out += ["## Tasks", ""]
     out += [f"- #{t}" for t in state["tasks"]] or ["None."]
@@ -259,5 +325,5 @@ def write_doc(root, state):
 
 def summary(state):
     live = sum(1 for f in state["findings"] if not f.get("dropped"))
-    return (f"exploration {state['id']:03d} \"{state['title']}\": {live} finding{'s' * (live != 1)}, "
+    return (f"exploration {state['id']:03d} \"{state['title']}\" ({stage(state)}): {live} finding{'s' * (live != 1)}, "
             f"{len(state['tasks'])} task{'s' * (len(state['tasks']) != 1)}")

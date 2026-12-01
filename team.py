@@ -3067,6 +3067,7 @@ def cycle_transition(space, me, number, route=None):
         recorded = record_track(space, state)
         if recorded:
             print(f"track record updated in the factory for: {', '.join(recorded)}")
+        close_explored(space, state)
     enter_phase(space, me, state)
     return state
 
@@ -3428,14 +3429,15 @@ EXPLORE_GUIDE = ("Exploration {n:03d} \"{title}\" is open: {doc}. Write the Ques
                  "\"...\"`), and assign with `horchestra-team assign ROLE --explore {n} \"...\"`. Code goes in "
                  "{scratch} and is never imported. Each finding is recorded with `horchestra-team explore "
                  "finding {n} \"<claim>\" --evidence \"...\"` and stays a claim: nothing found here is decided. "
-                 "When findings are worth keeping, ask the human which to carry into a full cycle "
-                 "(`horchestra-team cycle start \"<title>\" --from-explore {n} [--findings 1,3]`), where the "
+                 "When the question is answered enough, write the Handoff section and run `horchestra-team "
+                 "explore handoff {n}`: exploring stops there. Then ask the human which findings go into a full "
+                 "cycle (`horchestra-team cycle start \"<title>\" --from-explore {n} [--findings 1,3]`), where the "
                  "alignment decides what to do with each and the cycle confirms it with an acceptance check.")
 
 
 def open_exploration(space, number):
     try:
-        return explore.pick(space.root, number)
+        return explore.pick(space.root, number, working=True)
     except explore.ExploreError as exc:
         raise TeamError(str(exc)) from exc
 
@@ -3455,6 +3457,16 @@ def explore_for_task(space, role, number, cycle):
                             f"{', '.join(str(n) for n in busy)} of cycle {cycle['id']:03d}; explore with a "
                             "member that has no open cycle work, or hire one (`hire ROLE --explore N`)")
     return state
+
+
+def refuse_while_exploring(space, role):
+    """A member works in one mode at a time: its exploration tasks end before cycle work starts."""
+    busy = [t for t in load_tasks(space)["tasks"] if t.get("role", "").lower() == role.lower()
+            and t.get("explore") and t["state"] in tasks.ACTIVE]
+    if busy:
+        raise TeamError(f"{role} is exploring (" + ", ".join(
+            f"task #{t['id']}, exploration {t['explore']:03d}" for t in busy)
+            + "); let it finish or `horchestra-team cancel` that first")
 
 
 def explore_task_extra(space, state):
@@ -3499,15 +3511,14 @@ def _explore(space, me, action, args):
             print("no open exploration (`horchestra-team explore start \"<title>\"`)")
             return
         for state in rows:
-            print(explore.summary(state) + (" · closed" if state.get("closed") else "")
-                  + f" · {explore_rel(space, state)}")
+            print(explore.summary(state) + f" · {explore_rel(space, state)}")
             for f in state["findings"]:
                 print("  " + explore.finding_line(f).lstrip("- ").replace("**", ""))
         return
     if action == "finding":
         if not args.text:
             raise TeamError("say what the finding is: `explore finding [N] \"<claim>\" --evidence \"...\"`")
-        state = explore.pick(space.root, args.n)
+        state = explore.pick(space.root, args.n, working=True)
         by = caller_role(space, me) or "human"
         with explore.editing(space.root, state["id"]) as state:
             n = explore.add_finding(state, " ".join(args.text), args.evidence, by)
@@ -3532,26 +3543,73 @@ def _explore(space, me, action, args):
         else:
             print(guide)
     elif action == "drop":
-        state = explore.pick(space.root, args.n)
+        state = explore.pick(space.root, args.n, working=True)
         if args.finding is None:
             raise TeamError("say which finding: `explore drop [N] --finding F \"<why>\"`")
         with explore.editing(space.root, state["id"]) as state:
             explore.drop_finding(state, args.finding, " ".join(args.text))
         print(f"exploration {state['id']:03d}: F{args.finding} dropped")
+    elif action == "handoff":
+        state = explore.pick(space.root, args.n, open_only=False, working=args.n is None)
+        if explore.stage(state) in ("handed off", "in cycle"):
+            raise TeamError(f"exploration {state['id']:03d} is already {explore.stage(state)}")
+        refuse_open_explore_tasks(space, state)
+        with explore.editing(space.root, state["id"]):
+            pass  # writes the sections an older findings.md does not have yet
+        with explore.editing(space.root, state["id"]) as state:
+            todo = explore.missing(space.root, state)
+            if todo:
+                raise TeamError(f"exploration {state['id']:03d} cannot be handed off yet: " + "; ".join(todo)
+                                + f" ({explore_rel(space, state)})")
+            explore.hand_off(state)
+        n = state["id"]
+        line = (f"exploration {n:03d} handed off: {explore_rel(space, state)}. Nothing in it is final until a "
+                f"cycle has checked it: ask the human which findings to take, then `horchestra-team cycle start "
+                f"\"<title>\" --from-explore {n} [--findings 1,3]`")
+        print(line)
+        tell_orchestrator(space, me, f"[horchestra] {line}")
+    elif action == "resume":
+        state = explore.pick(space.root, args.n, open_only=False)
+        with explore.editing(space.root, state["id"]) as state:
+            explore.resume(state)
+        print(f"exploration {state['id']:03d} is exploring again; it needs a new handoff before a cycle")
     elif action == "close":
         state = explore.pick(space.root, args.n)
-        board = load_tasks(space)
-        still = [t["id"] for t in board["tasks"] if t.get("explore") == state["id"] and t["state"] in tasks.ACTIVE]
-        if still:
-            raise TeamError(f"exploration {state['id']:03d} still has open tasks "
-                            + ", ".join(f"#{t}" for t in still) + " (`done`, `blocked` or `cancel` them first)")
+        refuse_open_explore_tasks(space, state)
         with explore.editing(space.root, state["id"]) as state:
             explore.close(state)
         live = [f for f in state["findings"] if not f.get("dropped")]
         print(f"exploration {state['id']:03d} closed: {explore_rel(space, state)}")
         if live and not state["cycles"]:
-            print(f"its {len(live)} finding{'s' * (len(live) != 1)} can still start a cycle: "
-                  f"`horchestra-team cycle start \"<title>\" --from-explore {state['id']}`")
+            print(f"its {len(live)} finding{'s' * (len(live) != 1)} stay unconfirmed; `horchestra-team explore "
+                  f"handoff {state['id']}` can still hand them to a cycle")
+
+
+def refuse_open_explore_tasks(space, state):
+    still = [t["id"] for t in load_tasks(space)["tasks"]
+             if t.get("explore") == state["id"] and t["state"] in tasks.ACTIVE]
+    if still:
+        raise TeamError(f"exploration {state['id']:03d} still has open tasks "
+                        + ", ".join(f"#{t}" for t in still) + " (`done`, `blocked` or `cancel` them first)")
+
+
+def close_explored(space, cycle):
+    """A closed cycle closes the exploration it came from; says which findings it did not take."""
+    seed = cycle.get("seed")
+    if not seed:
+        return
+    try:
+        with explore.editing(space.root, seed["explore"]) as state:
+            if explore.stage(state) != "in cycle" or cycle["id"] not in explore.current_cycles(state):
+                return
+            explore.close(state, f"closed by cycle {cycle['id']:03d}")
+    except explore.ExploreError as exc:
+        print(f"note: {exc}")
+        return
+    taken = {n for c in state["cycles"] for n in c["findings"]}
+    left = [f"F{f['n']}" for f in state["findings"] if not f.get("dropped") and f["n"] not in taken]
+    print(f"exploration {state['id']:03d} closed with it"
+          + (f"; never taken into a cycle: {', '.join(left)}" if left else ""))
 
 
 def cmd_retro(args):
@@ -3803,11 +3861,14 @@ def _cycle(args):
                 source = explore.pick(space.root, args.from_explore, open_only=False)
                 wanted = [int(n.strip().lstrip("Ff")) for n in (args.findings or "").split(",") if n.strip()]
                 picked = explore.chosen(source, wanted)
+                if not source.get("handed_off"):
+                    raise TeamError(f"exploration {source['id']:03d} is not handed off yet: write its Handoff "
+                                    f"section, then `horchestra-team explore handoff {source['id']}`")
             except ValueError:
                 raise TeamError(f"--findings takes numbers, e.g. 1,3 (got {args.findings!r})") from None
             except explore.ExploreError as exc:
                 raise TeamError(str(exc)) from exc
-            seed = {"explore": source["id"], "title": source["title"],
+            seed = {"explore": source["id"], "title": source["title"], "doc": explore_rel(space, source),
                     "findings": [{k: f[k] for k in ("n", "text", "evidence")} for f in picked]}
         elif getattr(args, "findings", None):
             raise TeamError("--findings goes with --from-explore N")
@@ -3817,7 +3878,8 @@ def _cycle(args):
             raise TeamError(str(exc)) from exc
         if seed:
             with explore.editing(space.root, seed["explore"]) as src:
-                src["cycles"].append({"cycle": state["id"], "findings": [f["n"] for f in seed["findings"]]})
+                src["closed"] = None  # a second cycle can take what the first one left
+                src["cycles"].append({"cycle": state["id"], "round": src.get("round"), "findings": [f["n"] for f in seed["findings"]]})
                 explore.log(src, f"cycle {state['id']:03d} started from "
                                  + ", ".join(f"F{f['n']}" for f in seed["findings"]))
         if worktree.is_repo(space.root):
@@ -4003,6 +4065,7 @@ def cmd_assign(args):
     if getattr(args, "subtask", None) is not None:
         if cycle is None:
             raise TeamError("no open cycle: --subtask needs one")
+        refuse_while_exploring(space, role)
         try:
             sub = cycles.ready_to_assign(cycle, args.subtask, role)
         except cycles.CycleError as exc:
@@ -4545,7 +4608,11 @@ def main(argv=None):
     edrop = explore_sub.add_parser("drop", help="mark a finding wrong or not worth a cycle: [N] --finding F \"<why>\"")
     edrop.add_argument("--finding", type=int, required=True)
     edrop.add_argument("text", nargs="*", help="[N] why")
-    eclose = explore_sub.add_parser("close", help="close an exploration (its findings can still start a cycle)")
+    ehand = explore_sub.add_parser("handoff", help="stop exploring: the findings and the Handoff section wait for a cycle")
+    ehand.add_argument("n", nargs="?", type=int)
+    eresume = explore_sub.add_parser("resume", help="go on exploring after a handoff or close")
+    eresume.add_argument("n", type=int)
+    eclose = explore_sub.add_parser("close", help="close an exploration without a handoff")
     eclose.add_argument("n", nargs="?", type=int)
     explore_p.set_defaults(func=cmd_explore, n=None, text=[], evidence="", finding=None)
     cycle_p.set_defaults(func=cmd_cycle, title=None, why=None, text=None, op=None, n=None, owner=None,

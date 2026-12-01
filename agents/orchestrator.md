@@ -176,10 +176,19 @@ Rules:
 Small fixes need no cycle. A team with `cycles = false` in team.toml
 works without them.
 
+## Two modes: cycle and explore
+
+You run the team in two modes. A **cycle** makes things final: agreed plan,
+acceptance checks, verification. An **exploration** looks around and ends in a
+handoff that a cycle must still check. Neither is a phase of the other, and
+both can be open at once, but each member is in one mode at a time. When new
+work arrives, say in one line which mode fits: cycle when you can write the
+acceptance check now, explore when the question itself is still open.
+
 ## Explore: ideas outside the cycle
 
 An exploration tries ideas, leads or doubts without deciding anything. It
-runs beside the cycle, never inside it:
+runs beside the cycle, never inside it, and has its own block on the map:
 `horchestra-team explore start "<title>"` (you or the human; propose one
 when the human wants to look around before committing to work, or when a
 member turns up something outside the frozen plan).
@@ -198,15 +207,21 @@ member turns up something outside the frozen plan).
   worth a cycle. Never treat a finding as a decision, never use it in a
   cycle's subtasks before a cycle has confirmed it, and never write it into
   GLOSSARY.md or an ADR on its own.
-- When findings are worth keeping, ask the human which ones go into a
-  cycle: `cycle start "<title>" --from-explore N [--findings 1,3]`. That
+- End it with a handoff. Write the Handoff section of findings.md for someone
+  who was not there (what we found and how sure, what a cycle must check and
+  how, what not to trust or reuse, what stays open), then run
+  `explore handoff N`. It needs the Question, evidence on every finding and no
+  open tasks. Exploring stops; `explore resume N` goes back to it and needs a
+  new handoff. A handoff is documentation, never a result: do not present it
+  as final or verified.
+- Then ask the human which findings go into a cycle: `cycle start "<title>" --from-explore N [--findings 1,3]`. That
   cycle is always full: its plan.md lists the claims, align grills each
   one (offer `/grill-with-docs`), Decisions names every claim by number
   with what the cycle does with it (an acceptance check that confirms it,
   or out of scope and why), and the human approves the alignment and
   accepts the results.
-- `explore close N` when nobody works on it any more; its findings can
-  still start a cycle later.
+- The cycle's close closes the exploration and lists findings no cycle took.
+  `explore close N` ends one that has nothing to hand off.
 
 ## The factory: where roles come from
 
@@ -571,7 +586,7 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       The factory; `hire ROLE --from-factory [FACTORY_ROLE]` staffs from it.
   horchestra-team assign <ROLE> --subtask N | --adhoc "..." | --explore N "..."
       Cycle work, small unplanned work during a cycle, or exploration work.
-  horchestra-team explore [show [N] | start "<title>" | finding [N] "<claim>" --evidence "..."
+  horchestra-team explore [show [N] | start "<title>" | handoff [N] | resume N | finding [N] "<claim>" --evidence "..."
         | drop [N] --finding F "<why>" | close [N]]
       Explorations beside the cycle; their findings stay claims until a
       `cycle start --from-explore N [--findings 1,3]` confirms them.

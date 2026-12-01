@@ -1,3 +1,6 @@
+import collections
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -6,10 +9,23 @@ from tests import helpers  # noqa: F401
 from tests import test_cycles
 from tests.test_cycles import fill
 from tests.test_journeys import JourneyCase
+import agentmap
 import board
 import cycles
 import explore
 import tasks
+import team
+
+
+def write_section(root, key, text, number=1):
+    """Fill a section of findings.md by hand, as the orchestrator does."""
+    path = explore.doc_path(root, explore.load(root, number))
+    with open(path) as fh:
+        doc = fh.read()
+    mark = cycles.MARK.format(key)
+    head, _, rest = doc.partition(mark)
+    with open(path, "w") as fh:
+        fh.write(head + mark + "\n" + text + "\n" + rest[rest.index(cycles.END):])
 
 
 class ExploreStateTest(unittest.TestCase):
@@ -57,9 +73,84 @@ class ExploreStateTest(unittest.TestCase):
         self.assertEqual(explore.pick(self.root)["id"], 2)
         with self.assertRaisesRegex(explore.ExploreError, "closed"):
             explore.pick(self.root, 1)
-        self.assertEqual(board.explore_text(self.root), "explore 002: 0 findings · b")
-        explore.start(self.root, "c")
-        self.assertEqual(board.explore_text(self.root), "explore: 2 open")
+        with explore.editing(self.root, 2) as st:
+            explore.hand_off(st)
+        with self.assertRaisesRegex(explore.ExploreError, "no open exploration"):
+            explore.pick(self.root, working=True)  # handed off: nothing to work on
+        with self.assertRaisesRegex(explore.ExploreError, "is handed off.*explore resume 2"):
+            explore.add_finding(explore.load(self.root, 2), "late")
+
+    def test_a_handoff_needs_its_sections_findings_and_evidence(self):
+        state = explore.start(self.root, "labels")
+        todo = "; ".join(explore.missing(self.root, state))
+        for want in ("Question section", "Handoff section", "no finding"):
+            self.assertIn(want, todo)
+        with explore.editing(self.root, 1) as st:
+            explore.add_finding(st, "half repeat")
+        self.write("question", "cheaper?")
+        self.write("handoff", "check F1 on the full set")
+        self.assertEqual(explore.missing(self.root, explore.load(self.root, 1)),
+                         ["F1 without evidence (record it again with --evidence and drop the old one)"])
+        with explore.editing(self.root, 1) as st:
+            explore.drop_finding(st, 1, "no evidence")
+            explore.add_finding(st, "half repeat", "dups.py")
+        self.assertEqual(explore.missing(self.root, explore.load(self.root, 1)), [])
+
+    def test_stages_run_from_exploring_to_a_cycle_and_a_resume_needs_a_new_handoff(self):
+        explore.start(self.root, "labels")
+        with explore.editing(self.root, 1) as st:
+            self.assertEqual(explore.stage(st), "exploring")
+            explore.hand_off(st)
+            self.assertEqual(explore.stage(st), "handed off")
+            explore.resume(st)
+            explore.hand_off(st)
+            st["cycles"].append({"cycle": 4, "round": 2, "findings": [1]})
+            self.assertEqual(explore.stage(st), "in cycle")
+            with self.assertRaisesRegex(explore.ExploreError, "in cycle 004"):
+                explore.resume(st)
+            explore.close(st)
+            self.assertEqual(explore.stage(st), "closed")
+            explore.resume(st)
+            explore.hand_off(st)
+            self.assertEqual(explore.stage(st), "handed off")  # cycle 4 checked the earlier one
+
+    def test_the_map_has_an_explore_block_of_its_own(self):
+        open(os.path.join(self.root, "team.toml"), "w").close()
+        panes = [{"pane_id": "w1:p2", "label": "team:orchestrator", "cwd": self.root}]
+        b = board.Board()
+        app = agentmap.App(None)
+        app.styles = collections.defaultdict(int)
+        app.board = b
+
+        def lines():
+            b.refresh(panes)
+            return "\n".join("".join(part for _, part, _ in l[1]) if l[0] == "runs" else l[0]
+                             for l in app.board_lines(50))
+        self.assertIn("EXPLORE · none open", lines())
+        for title in ("cheaper labels", "b", "c", "d"):
+            explore.start(self.root, title)
+        tasks.add(self.root, "scout", "sample", explore=1)
+        text = lines()
+        self.assertIn("◉ 001 cheaper labels", text)
+        self.assertIn("scout · 0 findings", text)
+        self.assertIn("nobody on it", text)
+        self.assertIn("+1 more", text)
+        with explore.editing(self.root, 1) as st:
+            explore.hand_off(st)
+        self.assertIn("handed off · needs a cycle", lines())
+        self.assertTrue(app.click_board("explore:1", False))
+        self.assertEqual((app.focus, app.explore_selected()), ("explore", 1))
+        self.assertEqual(app.view_args()[1:], ["--heading", "Handoff"])
+        self.assertTrue(app.view_args()[0].endswith("001-cheaper-labels/findings.md"))
+        for _ in range(9):
+            app.handle(ord("s"))
+        self.assertEqual(app.explore_selected(), 4)
+        self.assertIn("004 d", lines())  # the block scrolls to the selected one
+        app.handle(27)
+        self.assertEqual(app.focus, "map")
+
+    def write(self, key, text):
+        write_section(self.root, key, text)
 
     def test_a_seeded_cycle_lists_the_claims_and_align_must_name_each(self):
         seed = {"explore": 3, "title": "labels", "findings": [{"n": 1, "text": "dups", "evidence": "x"},
@@ -110,14 +201,29 @@ class ExploreJourneyTest(JourneyCase):
         self.ok("explore", "finding", "1", "half", "repeat", "--evidence", "scratch/dups.py", pane=scout)
         self.assertTrue(self.orch_prompts("scout recorded finding F1 in exploration 001: half repeat"))
         self.ok("explore", "finding", "rate", "cap", "100/s")  # the only open one
-        self.assertIn('exploration 001 "cheaper labels": 2 findings', self.ok("flow"))
+        self.assertIn('exploration 001 "cheaper labels" (exploring): 2 findings', self.ok("flow"))
         self.assertIn("F2 (unconfirmed; orchestrator", self.ok("explore"))
         self.ok("explore", "drop", "--finding", "2", "test", "key")
 
+        # One mode at a time: an exploring member gets no cycle work.
+        self.ok("cycle", "subtask", "add", "--owner", "scout", "--files", "x/*", "--deliverable", "x", "--check", "c")
+        with cycles.editing(self.project, 1) as st:
+            cycles.set_phase(st, "implement")
+            st["subtasks"][-1]["status"] = "agreed"
+        self.assertIn("scout is exploring", self.refused("assign", "scout", "--subtask", "2"))
+        self.assertIn("open tasks #", self.refused("explore", "handoff"))
         self.assertIn("open tasks #", self.refused("explore", "close"))
         self.ok("done", str(scout_task["id"]), "sampled", pane=scout)  # no evidence needed
-        self.ok("explore", "close", "1")
-        self.assertNotIn("exploration 001", self.ok("flow"))
+        self.assertIn("not handed off yet", self.start_from_1())
+        self.assertIn("Handoff section of findings.md is empty", self.refused("explore", "handoff"))
+        write_section(self.project, "question", "cheaper?")
+        write_section(self.project, "handoff", "check F1")
+        self.assertIn("for the orchestrator or the human", self.refused("explore", "handoff", pane=self.econ))
+        self.ok("explore", "handoff", pane=self.human)
+        self.assertTrue(self.orch_prompts("exploration 001 handed off"))
+        self.assertIn("(handed off)", self.ok("flow"))
+        self.assertIn("is handed off", self.refused("assign", "scout", "--explore", "1", "more"))
+        self.assertIn("is handed off", self.refused("explore", "finding", "1", "late", pane=scout))
 
         # Close the cycle in the way, then seed a new one from the exploration.
         with cycles.editing(self.project, 1) as st:
@@ -133,3 +239,20 @@ class ExploreJourneyTest(JourneyCase):
         self.assertIn("claim F1", self.refused("cycle", "approve", pane=self.human))
         with open(explore.doc_path(self.project, explore.load(self.project, 1))) as fh:
             self.assertIn("**F1** (carried into cycle 002", fh.read())
+        with open(cycles.plan_path(self.project, c)) as fh:
+            self.assertIn("Read its Handoff section: docs/explore/001-cheaper-labels/findings.md", fh.read())
+        self.assertEqual(explore.stage(explore.load(self.project, 1)), "in cycle")
+
+        # The cycle's close closes the exploration.
+        with cycles.editing(self.project, 2) as st:
+            cycles.set_phase(st, "closed")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            team.close_explored(team.Space(self.ws, self.team_file, self.team_data()), cycles.load(self.project, 2))
+        self.assertIn("exploration 001 closed with it", out.getvalue())
+        self.assertEqual(explore.stage(explore.load(self.project, 1)), "closed")
+        self.assertNotIn("exploration 001", self.ok("flow"))
+
+    def start_from_1(self):
+        with cycles.editing(self.project, 1) as st:
+            cycles.set_phase(st, "closed")
+        return self.refused("cycle", "start", "x", "--from-explore", "1", pane=self.human)

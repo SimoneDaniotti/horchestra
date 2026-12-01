@@ -245,7 +245,8 @@ def render(state, kept):
     seed = state.get("seed")
     if seed:
         head += [f"## Claims from exploration {seed['explore']:03d}", "",
-                 f"Found while exploring \"{seed['title']}\" (docs/explore/), unconfirmed. The alignment "
+                 f"Found while exploring \"{seed['title']}\" (docs/explore/), unconfirmed. "
+                 + (f"Read its Handoff section: {seed['doc']}. " if seed.get("doc") else "") + "The alignment "
                  "says in Decisions, by number, what this cycle does with each one: an acceptance check "
                  "that confirms it, or out of scope and why.", ""]
         head += [f"- **F{f['n']}**: {f['text']}" + (f" Evidence: {f['evidence']}" if f.get("evidence") else "")

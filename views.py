@@ -370,7 +370,7 @@ def _cycle_box(canvas, item, y, x, w, selected, rows):
     style = "sel_here" if selected and item["status"] == "now" else "sel" if selected else \
         "here" if item["status"] == "now" else "border"
     inner = w - 2
-    glyph = {"done": "✓", "now": "◉", "next": "○"}[item["status"]]
+    glyph = item.get("glyph") or {"done": "✓", "now": "◉", "next": "○"}[item["status"]]
     canvas.put(y, x, "╭" + "─" * inner + "╮", style)
     title = _fit(f" {glyph} {item['title']} ", inner - 2)
     canvas.put(y, x + 2, title, "selname" if selected else "name")
@@ -414,6 +414,17 @@ def render_cycle(phases, width, selected=None):
         _cycle_box(canvas, item, y, 1, w, item["key"] == selected, rows)
         boxes[item["key"]] = (y, y + rows - 1, 1, w)
         y += rows  # the arrow sits in the bottom border
+    return canvas, boxes
+
+
+def render_explore(items, width, selected=None):
+    """Explorations, one box each, stacked: they run beside each other, not in order."""
+    canvas, boxes = Canvas(width), {}
+    w = max(12, width - 2)
+    for i, item in enumerate(items):
+        y = i * CYCLE_BOX_ROWS
+        _cycle_box(canvas, item, y, 1, w, item["key"] == selected, CYCLE_BOX_ROWS)
+        boxes[item["key"]] = (y, y + CYCLE_BOX_ROWS - 1, 1, w)
     return canvas, boxes
 
 
