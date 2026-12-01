@@ -370,7 +370,7 @@ def check_transcript_retention(report):
     if days < 60:
         report(f"ADVICE   Claude Code deletes conversations after {days} days; cycles copy theirs at each "
                "phase change, but for long cycles set \"cleanupPeriodDays\": 90 (or more) in "
-               + os.path.join(team.claude_config_dir(), "settings.json"))
+               + os.path.join(team.roles.claude_config_dir(), "settings.json"))
 
 
 # ---- main -------------------------------------------------------------------

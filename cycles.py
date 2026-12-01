@@ -46,7 +46,6 @@ REVIEW = (("goal", "Serves the goal?"), ("complete", "Complete?"), ("safe", "Saf
 # Cycles started under these rules need files per subtask and a plan review;
 # older ones (no "rules") keep the rules they were planned with.
 RULES = 2
-SUBTASK_STATES = ("proposed", "countered", "agreed", "assigned", "done", "verified", "reopened")
 MARK = "<!-- horchestra:section {} -->"
 END = "<!-- /horchestra:section -->"
 SECTION_RE = re.compile(r"<!-- horchestra:section (\w+) -->\n?(.*?)<!-- /horchestra:section -->", re.S)
@@ -405,7 +404,7 @@ def pending_amendment(state):
     return next((a for a in state["amendments"] if not a.get("approved")), None)
 
 
-def missing(root, state, members, extra=()):
+def missing(root, state, members):
     """What the current phase still lacks, apart from the human's approval."""
     phase, kept, out = state["phase"], sections(root, state), []
     merged = size(state) == "light" and phase == "plan"  # align happens inside plan
@@ -446,7 +445,7 @@ def missing(root, state, members, extra=()):
         out += [f"subtask {s['n']} is {s['status']}, not verified" for s in subs if s["status"] != "verified"]
     if phase in ("implement", "verify") and pending_amendment(state):
         out.append(f"amendment A{pending_amendment(state)['n']} awaits the human's approval")
-    return out + list(extra)
+    return out
 
 
 def uncommitted(root, state):
@@ -466,12 +465,12 @@ def next_phase(phase):
     return PHASES[PHASES.index(phase) + 1]
 
 
-def gate_line(root, state, members, extra=()):
+def gate_line(root, state, members):
     """One line: what the phase needs before it can be left."""
     phase = state["phase"]
     if phase == "closed":
         return "closed"
-    todo = missing(root, state, members, extra)
+    todo = missing(root, state, members)
     if todo:
         return f"needs: {'; '.join(todo)}"
     if human_gate(state) and not approved(state, phase):

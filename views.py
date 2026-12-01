@@ -67,10 +67,6 @@ class NodeView:
         return sum(1 + c.hidden_count() for c in self.children) if self.collapsed else 0
 
 
-def subtree_count(node):
-    return sum(1 + subtree_count(c) for c in node.children)
-
-
 class Canvas:
     def __init__(self, width):
         self.width = max(1, width)

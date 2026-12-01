@@ -179,7 +179,7 @@ PLUGIN_READS = {
     "WorkspaceInfo": {"workspace_id": "agentmap.build_overview", "label": "agentmap",
                       "number": "agentmap.build_overview (sort)", "agent_status": "agentmap.build_overview"},
     "TabInfo": {"tab_id": "team.name_tabs, team.cmd_scan", "label": "team.name_tabs, agentmap"},
-    "PaneEdgesResult": {"layout": "toggle.layout_for, team.split_largest"},
+    "PaneEdgesResult": {"layout": "toggle.layout_for"},
     "PaneLayoutSnapshot": {"panes": "toggle.rects", "area": "toggle.toggle_overview"},
     "PaneLayoutPane": {"pane_id": "toggle.rects", "rect": "toggle.rects"},
     "PaneLayoutRect": {"x": "toggle.open_map", "y": "toggle.toggle_overview",
@@ -189,7 +189,7 @@ PLUGIN_READS = {
 }
 # Response nesting Horchestra unwraps from write commands: (result type, key path).
 WRITE_RESULTS = {
-    ("pane", "split"): ("pane_info", ["pane", "pane_id"]),  # team.split_largest, start_orchestrator
+    ("pane", "split"): ("pane_info", ["pane", "pane_id"]),  # team.start_orchestrator
     ("tab", "create"): ("tab_created", ["root_pane", "pane_id"]),  # team.new_member_pane, cmd_reopen
     ("workspace", "create"): [("workspace_created", ["workspace", "workspace_id"]),
                               ("workspace_created", ["root_pane", "pane_id"]),
@@ -685,13 +685,6 @@ class LayoutAndProcessShapeTest(FixtureTestCase):
                              {"x": int, "y": int, "width": int, "height": int})
         self.assertIsInstance(layout["area"]["height"], int)
 
-    def test_split_largest_splits_the_biggest_pane_along_its_long_side(self):
-        new = team.split_largest([MAP_PANE, ORCH_PANE], "/home/user/projects/docs-site")
-        self.assertEqual(new, "wV:pX")
-        split = [c for c in self.herdr.calls if c[:2] == ["pane", "split"]]
-        self.assertEqual(split, [["pane", "split", ORCH_PANE, "--direction", "down",
-                                  "--cwd", "/home/user/projects/docs-site", "--no-focus"]])
-
     def test_plain_shell_is_recognised_from_foreground_process_names(self):
         self.assertTrue(toggle.is_plain_shell(PLAIN_SHELL_PANE))  # login shell "-zsh" -> name "zsh"
         self.assertFalse(toggle.is_plain_shell(MAP_PANE))  # the map's python process
@@ -1114,7 +1107,6 @@ class CommandShapeTest(FixtureTestCase):
             team.wait_until_ready("docs-site-backend", "wV:p1", log=quiet)
             team.deliver(ORCH_PANE, "hello", log=quiet)
             team.prompt(ORCH_PANE, "hello")
-            team.split_largest([MAP_PANE, ORCH_PANE], space.root)
             team.new_member_pane(space, space.root, "frontend")
             team.quit_agent(PLAIN_SHELL_PANE)
             team.sync(space, spawn=False, log=quiet)

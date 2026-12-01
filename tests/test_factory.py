@@ -78,7 +78,7 @@ class FactoryModuleTest(unittest.TestCase):
     def test_import_catalog_mcp_and_record(self):
         folder = os.path.join(self.tmp, "proj", ".orchestra", "roles", "audit")
         write(os.path.join(folder, "ROLE.md"), "Blind replication.")
-        factory.import_role(self.path, os.path.join(self.tmp, "proj"), folder, "audit",
+        factory.import_role(self.path, folder, "audit",
                             {"role": "audit", "kind": "agy", "args": ["--model", "gemini"],
                              "call_when": "finished results", "agy_allow": ["uv run"]}, "proj")
         card = factory.read_role(self.path, "audit")

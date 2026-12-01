@@ -98,11 +98,6 @@ class Profile:
     def all_denied(self):
         return list(dict.fromkeys(self.deny + self.auto_deny))
 
-    @property
-    def is_empty(self):
-        return not (self.text or self.own_skills or self.uses or self.deny or self.only is not None)
-
-
 def roles_root(team_root):
     return os.path.join(team_root, ROLES_DIR)
 
@@ -441,8 +436,6 @@ def settings_for(profile, plugins=None, guard=None, writes=None):
 
 def write_settings(state_dir, key, profile, plugins=None, guard=None, writes=None):
     settings = settings_for(profile, plugins, guard, writes)
-    if settings is None:
-        return None
     return write_settings_file(state_dir, key, settings)
 
 

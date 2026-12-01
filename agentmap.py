@@ -812,7 +812,7 @@ class App:
                         out.append((" " + part, style, f"task:{i}"))
         if b.cycle:
             c = b.cycle
-            title = f"CYCLE {c['id']:03d} · {cycles_size(c)}" + (" · closed" if c["phase"] == "closed" else "")
+            title = f"CYCLE {c['id']:03d} · {board.cycles.size(c)}" + (" · closed" if c["phase"] == "closed" else "")
             out.append(("── " + board.fit(title, w - 4) + " " + "─" * w,
                         attr["accent"] if self.focus == "cycle" else attr["dim"], "board:cycle"))
             if b.gate()[1]:
@@ -1399,10 +1399,6 @@ def assigned_skills(root, role):
     except Exception:  # a broken team.toml or role must not take the map down
         pass
     return out
-
-
-def cycles_size(state):
-    return board.cycles.size(state)
 
 
 def cycles_gate(state):

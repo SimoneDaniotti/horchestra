@@ -25,6 +25,7 @@ import re
 import shlex
 import sys
 import time
+import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
@@ -41,11 +42,6 @@ import roles  # noqa: E402
 import tasks  # noqa: E402
 import worktree  # noqa: E402
 
-try:
-    import tomllib
-except ImportError:  # Python < 3.11
-    tomllib = None
-
 PLUGIN_ROOT = os.path.dirname(os.path.realpath(__file__))
 TEAM_FILE = "team.toml"
 LABEL_PREFIX = "team:"
@@ -57,9 +53,6 @@ READY_WAIT_MS = 300000
 RESTORE_SECONDS = 1800
 IDLE_TEAM_SECONDS = 300
 LEGACY_STATE_DIR = os.path.expanduser("~/.local/state/herdr-agent-map")
-# claude-mem (github.com/thedotmack/claude-mem): optional memory across
-# sessions, for the orchestrator only. Each orchestrator's human chooses once
-# ([orchestrator] memory = "on" | "off"); members never load it.
 # Members' PreToolUse hook blocking git push, reset --hard and the like.
 GUARD_COMMAND = "python3 " + shlex.quote(os.path.join(PLUGIN_ROOT, "guard.py"))
 ANSWER_WAIT = 30.0  # seconds for Claude Code to write an answer to the transcript
@@ -68,9 +61,12 @@ GATE_COMMAND = shlex.quote(os.path.join(PLUGIN_ROOT, "bin", "horchestra-team")) 
 WRITES_GUARD = os.path.join(PLUGIN_ROOT, "writes_guard.py")
 # Flow prompts: when the orchestrator offers the human a type-only skill.
 SETUP_DOC = os.path.join("docs", "agents", "issue-tracker.md")  # /setup-matt-pocock-skills writes it
-RETRO_AFTER = 8
-DEFAULT_COMMIT_SKILL = "commit_custom"  # tasks done since the last retro before offering /retro
+RETRO_AFTER = 8  # tasks done since the last retro before offering /retro
+DEFAULT_COMMIT_SKILL = "commit_custom"
 SKILL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}")
+# claude-mem (github.com/thedotmack/claude-mem): optional memory across
+# sessions, for the orchestrator only. Each orchestrator's human chooses once
+# ([orchestrator] memory = "on" | "off"); members never load it.
 MEMORY_PLUGIN = "claude-mem@thedotmack"
 MEMORY_CHOICES = ("on", "off")
 MEMORY_INSTALL = (
@@ -198,8 +194,6 @@ class Team(dict):
 
 
 def load(path):
-    if tomllib is None:
-        raise TeamError("python 3.11+ is required to read team.toml")
     data = read_team(path)
     validate(data, os.path.dirname(os.path.abspath(path)), path)
     team = Team(data)
@@ -822,18 +816,6 @@ def held_note(role):
     return f" (queued: {role}'s input box holds a draft or a dialog is open; it goes in once that is gone)"
 
 
-def split_largest(tab_panes, cwd):
-    """Split the largest pane of a tab along its longer side."""
-    layout = (hc.call("pane", "edges", "--pane", tab_panes[0]).get("edges") or {}).get("layout") or {}
-    rects = {p.get("pane_id"): p.get("rect") or {} for p in layout.get("panes") or []}
-    target = max(tab_panes, key=lambda p: rects.get(p, {}).get("width", 0) * rects.get(p, {}).get("height", 0))
-    rect = rects.get(target, {})
-    # Terminal cells are ~2x taller than wide.
-    direction = "right" if rect.get("width", 0) >= 2.2 * rect.get("height", 0) else "down"
-    result = hc.call("pane", "split", target, "--direction", direction, "--cwd", cwd, "--no-focus")
-    return result["pane"]["pane_id"]
-
-
 def new_member_pane(space, cwd, role):
     """Each member gets its own tab, named after its role."""
     created = hc.call("tab", "create", "--workspace", space.workspace_id,
@@ -1012,10 +994,6 @@ def orchestrator_protocol(space, team):
     return text + (f"\nProject brief from the human:\n{brief}\n" if brief else "")
 
 
-def claude_config_dir():
-    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-
-
 def commit_skill(team):
     """(name, path) of the commit skill everyone must use, or None.
 
@@ -1026,8 +1004,8 @@ def commit_skill(team):
     if not name:
         return None
     for folder in ("commands", "skills"):
-        for path in (os.path.join(claude_config_dir(), folder, f"{name}.md"),
-                     os.path.join(claude_config_dir(), folder, name, "SKILL.md")):
+        for path in (os.path.join(roles.claude_config_dir(), folder, f"{name}.md"),
+                     os.path.join(roles.claude_config_dir(), folder, name, "SKILL.md")):
             if os.path.isfile(path):
                 return name, path
     return None
@@ -1048,7 +1026,7 @@ def commit_rule(team, kind="claude"):
 
 def memory_installed():
     """Whether Claude Code has the claude-mem plugin installed."""
-    path = os.path.join(claude_config_dir(), "plugins", "installed_plugins.json")
+    path = os.path.join(roles.claude_config_dir(), "plugins", "installed_plugins.json")
     try:
         with open(path) as fh:
             data = json.load(fh)
@@ -1078,7 +1056,7 @@ def audience_of(member):
 
 def kit_dirs(team, audience):
     """Skills-kit folder for a Claude agent's --add-dir ([] when it adds nothing)."""
-    path = kit.active_folder(STATE_DIR, audience, claude_config_dir(), kit_enabled(team))
+    path = kit.active_folder(STATE_DIR, audience, roles.claude_config_dir(), kit_enabled(team))
     return [path] if path else []
 
 
@@ -1498,12 +1476,8 @@ def ordered_members(members):
     return out
 
 
-def adopt(space, role, pane, remind=False, log=print):
-    """Make `pane` recognisable as `role`: session, label, and agent name.
-
-    Returns True when the agent had lost its name, i.e. it was restarted or
-    resumed since we last saw it.
-    """
+def adopt(space, role, pane, log=print):
+    """Make `pane` recognisable as `role`: session, label, and agent name."""
     entry = space.entry(role)
     session = session_of(pane)
     if entry is not None and session and entry.get("session") != session and (
@@ -1515,17 +1489,16 @@ def adopt(space, role, pane, remind=False, log=print):
     if pane.get("label") != LABEL_PREFIX + role:
         hc.call_quiet("pane", "rename", pane["pane_id"], LABEL_PREFIX + role)
     if not pane.get("agent"):
-        return False
+        return
     name = space.agent_name(role)
     named = (hc.call_quiet("agent", "get", name) or {}).get("agent") or {}
     if named.get("pane_id") == pane["pane_id"]:
         _note_name(space, entry, name)
-        return False
+        return
     if hc.call_quiet("agent", "rename", pane["pane_id"], name) is None:
         log(f"note: could not name {role} agent {name}")
     else:
         _note_name(space, entry, name)
-    return True
 
 
 def _note_name(space, entry, name):
@@ -1535,7 +1508,7 @@ def _note_name(space, entry, name):
         space.dirty = True
 
 
-def sync(space, near_pane=None, start_orch=False, spawn=True, only=None, rebrief=False, log=print, briefs=None):
+def sync(space, near_pane=None, start_orch=False, spawn=True, only=None, log=print, briefs=None):
     team = space.team
     space.dirty = False
     orch = space.pane(ORCHESTRATOR)
@@ -1550,14 +1523,7 @@ def sync(space, near_pane=None, start_orch=False, spawn=True, only=None, rebrief
             "from it if it is this team's orchestrator)")
         orch = None
     if orch:
-        if adopt(space, ORCHESTRATOR, orch, log=log) and rebrief:
-            # Resumed after a restart: --append-system-prompt-file is not
-            # replayed by `claude --resume`, so hand the protocol back.
-            log("re-briefing resumed orchestrator…")
-            try:
-                prompt(orch["pane_id"], RESUME_NOTE + orchestrator_protocol(space, team))
-            except hc.HerdrError as exc:
-                log(f"could not re-brief the orchestrator: {exc}")
+        adopt(space, ORCHESTRATOR, orch, log=log)
         hc.set_tokens(orch["pane_id"], {hc.TOKEN_ROLE: ORCHESTRATOR,
                                         hc.TOKEN_TASK: "coordinates the team"}, clear=[hc.TOKEN_PARENT])
         refs[ORCHESTRATOR] = orch.get("terminal_id") or orch["pane_id"]
@@ -1916,6 +1882,8 @@ def resumable(space, role, running):
     Only a recorded conversation that exists on disk and runs nowhere else,
     in the role's own labelled pane, which holds nothing but an idle shell.
     """
+    import toggle  # noqa: PLC0415 - only the restore path needs it
+
     entry = space.entry(role) or {}
     kind = entry.get("kind") or space.team.get("default_kind", "claude")
     session = entry.get("session")
@@ -1924,15 +1892,9 @@ def resumable(space, role, running):
         return None
     if not pane or pane.get("agent") or pane.get("label") != LABEL_PREFIX + role:
         return None
-    if not session_on_disk(kind, session) or not toggle_is_plain_shell(pane["pane_id"]):
+    if not session_on_disk(kind, session) or not toggle.is_plain_shell(pane["pane_id"]):
         return None
     return kind, session, pane
-
-
-def toggle_is_plain_shell(pane_id):
-    import toggle  # noqa: PLC0415 - only the restore path needs it
-
-    return toggle.is_plain_shell(pane_id)
 
 
 def resume_from_record(space, role, log=print):
@@ -2829,7 +2791,7 @@ def cmd_kit(args):
     if not kit.has_source(STATE_DIR):
         print("  the copy is missing")
         return
-    if kit.plugin_installed(claude_config_dir()):
+    if kit.plugin_installed(roles.claude_config_dir()):
         print(f"  the {kit.PLUGIN} Claude Code plugin is installed, so Claude agents already have every skill;"
               " the kit only adds them to Antigravity agents")
     if not enabled:
@@ -3434,7 +3396,7 @@ def release_transcripts(space, state):
 def claude_cleanup_days():
     """Claude Code deletes transcripts older than this many days (its default is 30)."""
     try:
-        with open(os.path.join(claude_config_dir(), "settings.json")) as fh:
+        with open(os.path.join(roles.claude_config_dir(), "settings.json")) as fh:
             value = json.load(fh).get("cleanupPeriodDays", 30)
     except (OSError, ValueError, AttributeError):
         return 30
@@ -3530,7 +3492,7 @@ def cmd_factory(args):
                 for member in source["member"]:
                     folder = os.path.join(roles.roles_root(project_root), member.get("profile") or member["role"])
                     if os.path.isfile(os.path.join(folder, "ROLE.md")):
-                        factory.import_role(path, project_root, folder, member["role"], member,
+                        factory.import_role(path, folder, member["role"], member,
                                             os.path.basename(project_root))
                         imported.append(member["role"])
                 if "tutor" in imported and os.path.isdir(os.path.join(path, "skills", "glitch-walk")):
@@ -3568,7 +3530,7 @@ def cmd_factory(args):
                 raise TeamError(f"{args.role} is not a member")
             folder = os.path.join(roles.roles_root(space.root), entry.get("profile") or entry["role"])
             name = args.as_name or entry["role"]
-            factory.import_role(path, space.root, folder, name, entry, os.path.basename(space.root))
+            factory.import_role(path, folder, name, entry, os.path.basename(space.root))
             factory.catalog(path)
             print(f"proposed roles/{name} in the factory (uncommitted); the human accepts or rejects it")
         elif action in ("accept", "reject"):

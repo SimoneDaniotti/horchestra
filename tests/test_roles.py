@@ -43,7 +43,6 @@ class LoadTest(unittest.TestCase):
     def test_no_folder_means_no_profile(self):
         profile = roles.load(self.root, {}, {"role": "qa"})
         self.assertIsNone(profile.folder)
-        self.assertTrue(profile.is_empty)
         settings = roles.settings_for(profile)
         self.assertEqual(settings, {"promptSuggestionEnabled": False,
                                     "permissions": {"allow": ["Bash(git add:*)", "Bash(git commit:*)"]}})

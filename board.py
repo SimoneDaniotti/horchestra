@@ -16,7 +16,6 @@ import retros
 import tasks
 
 TEAM_FILE = "team.toml"
-PHASE_SHORT = {"align": "align", "plan": "plan", "implement": "impl", "verify": "verify"}
 # Where a subtask sits in the phase grid, and its glyph.
 SUBTASK_CELL = {"proposed": ("plan", "?"), "countered": ("plan", "!"), "agreed": ("plan", "✓"),
                 "assigned": ("implement", "●"), "reopened": ("implement", "↺"),
@@ -214,10 +213,6 @@ def task_head(task, now=None):
     return f"{glyph} #{task['id']:<3} {task.get('role', '?'):<10}{age(task.get('updated'), now):>4}{sub} "
 
 
-def task_line(task, width, now=None):
-    return fit(task_head(task, now) + task_words(task), width)
-
-
 def task_block(task, width, rows, now=None):
     """The selected task: its head, then its words wrapped over up to `rows` lines."""
     head = task_head(task, now)
@@ -233,18 +228,6 @@ def task_block(task, width, rows, now=None):
         lines = lines[:rows]
         lines[-1] = fit(lines[-1] + " …", width)
     return [fit(x, width) for x in lines]
-
-
-def strip(board, width):
-    """The phase strip: ● done ─ ◉ current ─ ○ to come."""
-    if not board.cycle:
-        return ""
-    current = board.cycle["phase"]
-    order = board.phases()
-    index = order.index(current) if current in order else len(order)
-    parts = [("●" if i < index else "◉" if i == index else "○") + " " + PHASE_SHORT[p]
-             for i, p in enumerate(order)]
-    return fit(" ─ ".join(parts), width)
 
 
 def phase_cells(board):
@@ -359,36 +342,6 @@ def phase_fields(board, phase):
 def plan_rel(board):
     """plan.md relative to the project root, for the file viewer."""
     return os.path.relpath(cycles.plan_path(board.root, board.cycle), board.root) if board.cycle else None
-
-
-def grid(board, width):
-    """Agent × phase rows: which subtask each agent holds in which phase."""
-    state = board.cycle
-    if not state:
-        return []
-    order = board.phases()
-    col = max(5, min(8, (width - 11) // max(1, len(order))))
-    rows = [" " * 11 + "".join(fit(PHASE_SHORT[p], col - 1).ljust(col) for p in order)]
-    owners = ["orchestrator"] + list(dict.fromkeys(s["owner"] for s in state["subtasks"]))
-    started = state["phase"] in ("implement", "verify", "closed")
-    for owner in owners:
-        cells = {p: "" for p in order}
-        if owner == "orchestrator":
-            if state["phase"] in cells:
-                light_plan = cycles.size(state) == "light" and state["phase"] == "plan"
-                cells[state["phase"]] = "grill" if light_plan else ORCH_CELL[state["phase"]]
-        for s in state["subtasks"]:
-            if s["owner"] != owner:
-                continue
-            phase, glyph = SUBTASK_CELL.get(s["status"], ("plan", "?"))
-            if started and s["status"] == "agreed":
-                phase, glyph = "implement", "·"  # agreed, waiting for its turn
-            if phase not in cells:
-                phase = order[0]
-            cells[phase] = (cells[phase] + " " if cells[phase] else "") + f"{s['n']}{glyph}"
-        label = "orch" if owner == "orchestrator" else owner
-        rows.append(fit(label, 10).ljust(11) + "".join(fit(cells[p], col - 1).ljust(col) for p in order))
-    return [fit(r, width) for r in rows]
 
 
 def subtask_fields(board, n):

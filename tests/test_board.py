@@ -59,16 +59,13 @@ class BoardTest(unittest.TestCase):
         tasks.close(self.root, 1, "done", "ok")
         items = self.board().task_items()
         self.assertEqual([t["id"] for t in items], [2, 1])
-        self.assertTrue(board.task_line(items[0], 60).startswith("● #2   audit"))
-        self.assertTrue(board.task_line(items[1], 60).startswith("✓ #1"))
-        self.assertIn("ok", board.task_line(items[1], 60))  # a closed task shows its result
         tasks.add(self.root, "econ", "a long brief " * 12)
         block = board.task_block(self.board().task_items()[1], 40, 4)
         self.assertEqual(len(block), 4)
         self.assertTrue(block[-1].endswith("…"))
         self.assertTrue(all(len(line) <= 40 for line in block))
 
-    def test_cycle_strip_grid_and_gate(self):
+    def test_the_gate_and_a_subtasks_fields(self):
         cycles.start(self.root, "q-values")  # light: starts in plan
         with cycles.editing(self.root, 1) as st:
             cycles.add_subtask(st, "econ", "qvals.py", "tests pass", check_cmd="pytest", files=["qvals.py"])
@@ -76,16 +73,9 @@ class BoardTest(unittest.TestCase):
             cycles.review(st, dict.fromkeys(("goal", "complete", "safe", "buildable"), "yes"), "fresh eyes")
             cycles.answer(st, 1, "econ", True)
         b = self.board()
-        self.assertEqual(board.strip(b, 80), "◉ plan ─ ○ impl ─ ○ verify")
         gate, human = b.gate()
         self.assertFalse(human)
         self.assertIn("subtask 2 is proposed", gate)
-        rows = board.grid(b, 60)
-        self.assertIn("plan", rows[0])
-        self.assertTrue(rows[1].startswith("orch"))
-        self.assertIn("grill", rows[1])
-        self.assertIn("1✓", next(r for r in rows if r.startswith("econ")))
-        self.assertIn("2?", next(r for r in rows if r.startswith("audit")))
         with cycles.editing(self.root, 1) as st:
             cycles.answer(st, 2, "audit", True)
         fill(self.root, cycles.load(self.root, 1), goal="g", decisions="d", team="econ, audit")
@@ -93,9 +83,6 @@ class BoardTest(unittest.TestCase):
         self.assertEqual((gate, human), ("ready for you to approve the plan (this freezes it)", True))
         with cycles.editing(self.root, 1) as st:
             cycles.set_phase(st, "implement")
-        rows = board.grid(self.board(), 60)
-        self.assertIn("assigns", rows[1])
-        self.assertIn("2·", next(r for r in rows if r.startswith("audit")))  # agreed, waiting
         fields = dict(board.subtask_fields(self.board(), 1))
         self.assertEqual((fields["check"], fields["cmd"]), ("tests pass", "pytest"))
 

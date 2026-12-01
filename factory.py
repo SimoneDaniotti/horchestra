@@ -170,7 +170,7 @@ def changelog(path, name, line, now=None):
         fh.write(head + f"- {time.strftime('%Y-%m-%d', time.localtime(now))}: {line}\n")
 
 
-def import_role(path, project_root, folder, name, member, project):
+def import_role(path, folder, name, member, project):
     """Copy a project role into the factory, with a role.toml from its team.toml entry."""
     _require(path)
     if not os.path.isfile(os.path.join(folder, "ROLE.md")):

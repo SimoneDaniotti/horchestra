@@ -172,7 +172,6 @@ class EventWatcher(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
         self.changed = threading.Event()
-        self.connected = False
         self._lock = threading.Lock()
         self._panes = frozenset()
         self._panes_dirty = threading.Event()
@@ -207,7 +206,6 @@ class EventWatcher(threading.Thread):
                 backoff = 1.0
             except (OSError, ValueError):
                 pass
-            self.connected = False
             self.changed.set()  # force a refresh after reconnecting
             time.sleep(backoff)
             backoff = min(backoff * 2, 10.0)
@@ -240,7 +238,6 @@ class EventWatcher(threading.Thread):
                         acked = True
                         if not self._accept_ack(line):
                             return
-                        self.connected = True
                         continue
                     self.changed.set()
         finally:
