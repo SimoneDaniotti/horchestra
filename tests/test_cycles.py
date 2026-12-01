@@ -170,6 +170,7 @@ class CycleJourneyTest(JourneyCase):
         brief = self.herdr.prompts_to(self.econ)[-1]
         self.assertIn("Cycle 001, subtask 1: 12 verdict rows", brief)
         self.assertIn("Use the tdd skill", brief)
+        self.assertIn("simple-code", brief)
         task = [t for t in tasks.load(self.project)["tasks"] if t.get("subtask") == 1][0]
         self.assertIn("--evidence", self.refused("done", str(task["id"]), "rows done", pane=self.econ))
         self.ok("done", str(task["id"]), "rows done", "--evidence", "outputs/c9.csv; pytest 3 passed",

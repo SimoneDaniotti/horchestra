@@ -19,7 +19,7 @@ UPSTREAM = {
                     "prototype", "research", "codebase-design", "implement-spec"],
     "productivity": ["grilling", "writing-for-agents", "teach"],
     "in-progress": ["chief-of-staff"],
-    "horchestra": ["prove-checks"],  # Horchestra's own, in its copy
+    "horchestra": ["prove-checks", "read-through", "simple-code", "find-skills"],  # Horchestra's own, in its copy
 }
 
 
@@ -80,8 +80,8 @@ class KitCase(MemoryCase):
 class KitFetchTest(KitCase):
     def test_splits_skills_between_orchestrator_and_members_and_leaves_out_hidden_subagent_ones(self):
         self.assertEqual(self.fetch(), "skills kit: linked from " + self.copy)
-        self.assertEqual(kit.names(self.state, "orchestrator"), list(kit.ORCHESTRATOR_SKILLS))
-        self.assertEqual(kit.names(self.state, "member"), list(kit.MEMBER_SKILLS))
+        self.assertEqual(kit.names(self.state, "orchestrator"), list(kit.AUDIENCES["orchestrator"]))
+        self.assertEqual(kit.names(self.state, "member"), list(kit.AUDIENCES["member"]))
         linked = os.listdir(kit.skills_dir(self.state, "orchestrator")) + os.listdir(kit.skills_dir(self.state, "member"))
         self.assertNotIn("implement-spec", linked)
         self.assertNotIn("chief-of-staff", linked)

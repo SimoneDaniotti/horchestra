@@ -6,7 +6,11 @@ licensed (see `LICENSE`, which must stay with them). Only the skills
 Horchestra uses are here, at their upstream paths (`skills/<group>/<name>/`).
 
 - `skills/horchestra/` holds Horchestra's own skills, not Matt's: `kit update`
-  never touches them. `prove-checks` goes to verifier members only.
+  never touches them. `prove-checks` and
+  `read-through` go to verifiers only, `simple-code` to every member and
+  `find-skills` to the orchestrator. They are written for Horchestra; the idea
+  of `find-skills` comes from vercel-labs/skills, that of `simple-code` from
+  *The Art of Readable Code* and andrej-karpathy-skills.
 - Edit them here like the rest of Horchestra; agents load them from this
   folder (linked under `~/.local/state/horchestra/kit/`) and nothing
   downloads them any more.

@@ -161,5 +161,15 @@ class VerifierKitTest(MemoryCase):
         self.assertIn("prove-checks", kit.AUDIENCES["verifier"])
         self.assertNotIn("prove-checks", kit.AUDIENCES["member"] + kit.AUDIENCES["orchestrator"])
 
-    def test_horchestras_copy_has_the_skill(self):
-        self.assertIn("prove-checks", kit._find_skills(kit.VENDOR))
+    def test_only_the_orchestrator_searches_skills_and_every_member_writes_simple_code(self):
+        self.assertIn("find-skills", kit.AUDIENCES["orchestrator"])
+        self.assertNotIn("find-skills", kit.AUDIENCES["verifier"])
+        for audience in ("member", "verifier"):
+            self.assertIn("simple-code", kit.AUDIENCES[audience])
+        self.assertIn("read-through", kit.AUDIENCES["verifier"])
+        self.assertNotIn("read-through", kit.AUDIENCES["member"])
+
+    def test_horchestras_copy_has_its_own_skills(self):
+        found = kit._find_skills(kit.VENDOR)
+        for name in ("prove-checks", "read-through", "simple-code", "find-skills"):
+            self.assertIn(name, found)

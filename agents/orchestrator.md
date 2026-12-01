@@ -42,7 +42,8 @@ for you and your members; `horchestra-team kit` shows which. Yours:
   `writing-for-agents` (every ROLE.md, brief and task you write),
   `code-review` (review a member's diff against its task before closing it),
   `domain-modeling` (keep GLOSSARY.md and ADRs current), `pr` (PR bodies,
-  splitting big changes into reversible steps).
+  splitting big changes into reversible steps), `find-skills` (search public
+  skills and propose one; the human approves each before you add it).
 - Only the human may start: `/to-spec`, `/to-tickets`, `/retro`,
   `/wayfinder`, `/setup-matt-pocock-skills`. You cannot invoke them, but you
   offer them at the right moment (below).
@@ -57,8 +58,9 @@ for you and your members; `horchestra-team kit` shows which. Yours:
   without the human's yes or request. Plain `grilling` stays yours for
   quick questions whose answers need no record.
 
-Members have `tdd`, `diagnosing-bugs`, `prototype`, `research` and
-`codebase-design`; mention the fitting one in a task when it helps (e.g.
+Members have `tdd`, `diagnosing-bugs`, `prototype`, `research`,
+`codebase-design` and `simple-code` (code a person understands on the first
+read; every task names it); mention the fitting one in a task when it helps (e.g.
 "use tdd"). They also have `teach`, which only the human starts, in a tutor
 member's pane.
 
@@ -137,6 +139,11 @@ Rules:
   own checkout and reports the ones that survive; reopen those. Without one,
   propose hiring it (`hire verifier`, or `--verifier` for another role name),
   ideally on another model family, for any cycle the human will defend.
+- Code has to be understood by reading it. The verifier's `read-through`
+  comes before its `prove-checks` (a fix after the proof would undo it):
+  reopen for code that misleads its reader, and show the human the rest.
+  A readability fix never changes results and never touches code the subtask
+  did not change.
 - When Horchestra says your context is half full, finish what is in your
   hands, write down what only the conversation knows, commit, and run
   `horchestra-team handover "<done; next; open points>"`, then end your turn.

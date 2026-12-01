@@ -838,6 +838,10 @@ def explore_rules(task):
             "\"<the claim>\" --evidence \"<files, commands, numbers>\"`, dead ends too.")
 
 
+# Said in the task, so it does not depend on the skill's description being noticed.
+SIMPLE_CODE = "For any code you write, follow the simple-code skill if you have it."
+
+
 def task_prompt(task):
     if task.get("explore"):
         return (f"[horchestra] task #{task['id']} from the orchestrator: {task['text']}\n\n"
@@ -848,11 +852,11 @@ def task_prompt(task):
         return (f"[horchestra] task #{task['id']} from the orchestrator: {task['text']}\n\n"
                 "Use the tdd skill: write the acceptance check as a failing test first, then make it pass; "
                 "commit the test, then the code. "
-                f"When it is finished, run `horchestra-team done {task['id']} \"<one-line summary>\" "
+                f"{SIMPLE_CODE} When it is finished, run `horchestra-team done {task['id']} \"<one-line summary>\" "
                 "--evidence \"<files, test command and result>\"`; if you cannot finish it, run "
                 f"`horchestra-team blocked {task['id']} \"<why>\"`.")
     return (f"[horchestra] task #{task['id']} from the orchestrator: {task['text']}\n\n"
-            f"When it is finished, run `horchestra-team done {task['id']} \"<one-line summary>\"`; "
+            f"{SIMPLE_CODE} When it is finished, run `horchestra-team done {task['id']} \"<one-line summary>\"`; "
             f"if you cannot finish it, run `horchestra-team blocked {task['id']} \"<why>\"`.")
 
 
@@ -2901,9 +2905,10 @@ PHASE_GUIDE = {
                   "rescope or drop it."),
     "verify": ("Review each done subtask with the code-review skill: Standards, and Spec against "
                "the frozen plan and its acceptance check; its diff touches only the subtask's files. With a "
-               "verifier on the team, first have it run prove-checks on the subtasks it does not own "
-               "(`assign VERIFIER --adhoc \"use prove-checks on subtasks 1-4\"`): a check that survives its "
-               "break is a reason to reopen. Then `horchestra-team cycle verify N "
+               "verifier on the team, first have it run read-through, then prove-checks, on the subtasks it does "
+               "not own (`assign VERIFIER --adhoc \"use read-through, then prove-checks, on subtasks 1-4\"`): code "
+               "that misleads its reader, or a check that survives its break, is a reason to reopen; give "
+               "the human the other readability findings. Then `horchestra-team cycle verify N "
                "\"<what you checked>\"` (it re-runs the check command), or `cycle reopen N \"<why>\"` "
                "and assign it again. Offer the human `horchestra-team view subtask N` to see what a "
                "subtask changed. {after_verify}"),
