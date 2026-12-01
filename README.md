@@ -123,10 +123,10 @@ running the old.
 | `v` | cycle views: auto → cards → graph → compact |
 | `i` | show or hide the details box (info) |
 | `t` | show or hide the activity plot |
-| `o` | move into the task list (`Esc` back); the details box shows the selected task |
-| `c` | move into the cycle's subtasks (`Esc` back); the details box shows the selected subtask |
+| `o` | show the task list and move in it (`Esc` or `o` hides it) |
+| `c` | move between the cycle's phases, `Enter` for subtasks (`Esc` back); with `i`, the details box shows the selected one |
 | `y` `y` | approve the cycle's gate when it waits for you (press twice) |
-| `b` | show or hide the tasks and cycle sections |
+| `b` | show or hide the cycle (and tasks) section |
 | `f` | open the file viewer on the selected subtask, task or agent |
 | `[` `]` | activity plot: shorter / longer window (10m · 30m · 1h · 3h · 12h) |
 | `z` | zoom into the selected agent's session with [zoetrope](https://github.com/furkankly/zoetrope) |
@@ -134,8 +134,8 @@ running the old.
 | `r` / `q` | refresh / close this map |
 | `?` | show or hide the list of keys |
 
-- **cards**: one card per agent: icon, status, and a detail line (a
-  needs-you question, the agent's reported status, or its task).
+- **cards**: one card per agent: icon, name and status. A second line appears
+  only when the agent is blocked or needs you.
 - **graph**: top-down tree. *auto* uses it whenever the pane is wide enough,
   e.g. when you zoom the map pane with `prefix+z`.
 - **compact**: one line per agent.
@@ -150,17 +150,20 @@ running the old.
   Report and message pulses run for about 6 seconds. Text the orchestrator
   types into a member with Herdr's own `agent prompt` shows only as the
   yellow working pulse.
-- Under the agents, **TASKS** lists open and blocked tasks first, then the
-  last few closed ones, each with its owner, age and subtask. The details box
-  of a selected agent also lists its open tasks. Assigning a task pulses down
+- **CYCLE**, under the agents, is one box per phase (`✓` done, `◉` now, `○` to
+  come). The current one counts its subtasks (`5/7`). When a gate or an
+  amendment waits for you, a red line says so and `y y` approves. So does
+  Herdr's *Approve this space's cycle gate* action from any pane. Double-click
+  a phase to read its part of plan.md: Goal and Decisions (align), Subtasks
+  (plan, implement), Verification log (verify). A due retro and open
+  explorations take one line each.
+- Everything else is hidden until you ask: the task list (`o`), the details
+  box (`i`) and the activity plot (`t`). A member with a blocked task is
+  marked red on its card, so you don't need the list open to notice.
+- **TASKS** (`o`) lists open and blocked tasks first, then the last few closed
+  ones, each with its owner, age and subtask. Assigning a task pulses down
   the edge to the member, and `done`/`blocked` pulse back up.
-- **CYCLE** shows the open (or last) cycle: a phase strip (`● done ─ ◉ now ─
-  ○ to come`), what the gate still needs, and an agent × phase grid of who
-  holds which subtask in which state: `?` proposed, `!` countered, `✓`
-  agreed or verified, `·` waiting, `●` working, `↺` reopened, `◌` awaiting
-  review. When the gate waits for you, it turns red and `y y` approves. So
-  does Herdr's *Approve this space's cycle gate* action from any pane.
-- The **activity plot** under the map has one line per agent (one per space
+- The **activity plot** (`t`) under the map has one line per agent (one per space
   in the overview): how busy it was over the last 30 minutes. For Claude and
   Codex agents it comes from their own session transcripts (Herdr reports
   each pane's session id), including Claude subagents, so it covers time
@@ -519,8 +522,17 @@ The words you settle during `/grill-with-docs` go into the project's
 the next grilling starts from them, and every member is told to read the
 glossary and use its terms.
 
+You can approve from the Claude phone app: open the orchestrator's session to
+Remote Control (`/remote-control`), and when a gate or an amendment is ready it
+asks you a question with *Approve* and *Not yet*. Tapping *Approve* opens the
+gate: Horchestra reads your answer from Claude Code's own record and logs it
+(`approved via question`); the agent only asks. The question
+carries a fingerprint of the plan, so an answer counts only if nothing changed
+since it was written. An orchestrator started before this existed needs a
+respawn first (`horchestra-team respawn orchestrator`).
+
 `cycle approve` refuses when run inside an agent, so you run it in a plain
-terminal; "approved" in chat does not count. The approval is logged in
+terminal; "approved" typed in chat does not count. The approval is logged in
 plan.md with how it was given. This makes it hard for an agent to approve
 for you, but it doesn't make it impossible. `cycles = false` in team.toml
 turns cycles off.
@@ -556,8 +568,8 @@ It writes `docs/explore/<NNN>-<slug>/findings.md`: a Question and Notes
 you or the orchestrator fill in, and the findings, each one marked
 unconfirmed. Code goes in the `scratch/` folder next to it, which is
 committed for reference and never imported. Members record their own
-findings, and the orchestrator hears about each one. The map lists open
-explorations under EXPLORE.
+findings, and the orchestrator hears about each one. The map shows open
+explorations in one line.
 
 A finding becomes part of the project only through a cycle:
 
