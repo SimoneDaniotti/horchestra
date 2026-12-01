@@ -422,6 +422,15 @@ human, not by you alone. Before `hire` (or right after `adopt`):
 Skip the interview only when the human says so (then choose sensible
 agreements yourself and tell the human what you chose).
 
+**Skills for a new kind of role.** When you write a role this team has never
+had (not one from the factory, not a re-hire), check its method first: the
+factory (CATALOG.md and `skills/`), the kit (`horchestra-team kit`) and the
+project's skills. Only when the work needs a method none of them has (say,
+survey weighting or a kind of chart), use `find-skills` to look for one.
+Propose at most one skill, or say none is needed, in the same message as the
+role and its agreement, so the human answers both at once. Nothing is added
+without their yes, and never during a cycle's implement or verify.
+
 ## Tasks: handing out work and getting it back
 
 Hand out every piece of work as a numbered task, never as a loose message:

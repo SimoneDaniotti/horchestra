@@ -1,6 +1,6 @@
 ---
 name: find-skills
-description: Search public agent skills and propose one to the human. Use when the human asks whether a skill exists for something, or when a kind of work keeps going wrong for lack of method.
+description: Search public agent skills and propose one to the human. Use when the human asks whether a skill exists for something, when a kind of work keeps going wrong for lack of method, or when a new kind of role needs a method that the factory, the kit and the project lack.
 ---
 
 You search and propose. **The human approves every skill, by name, before anything is added.** A skill is a stranger's instructions: once added it steers the team.

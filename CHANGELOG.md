@@ -80,6 +80,9 @@
 - `horchestra-team up` is the only way to start an orchestrator. `claude --agent
   orchestrator`, which started one without its kit and hooks, is gone: setup
   removes its agent file, and the map no longer suggests it.
+- Hiring a new kind of role, the orchestrator checks the factory, the kit and
+  the project for its method, and only then may propose one public skill, in
+  the same message as the role.
 - `horchestra-team friction` records what did not work in Horchestra itself, from
   any project, in a private folder; the retro has a layer for it.
 - team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own
