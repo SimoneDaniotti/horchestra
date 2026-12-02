@@ -85,9 +85,10 @@
 - Hiring a new kind of role, the orchestrator checks the factory, the kit and
   the project for its method, and only then may propose one public skill, in
   the same message as the role.
-- A new Claude agent's question about adding Horchestra's skills-kit folder
-  is answered yes by Horchestra, before the first brief goes in. A question
-  about any other folder is still left to the human.
+- Folder questions a new agent asks about what Horchestra made are answered
+  yes by Horchestra, before the first brief goes in: Claude's about the
+  skills-kit folder, Antigravity's about the member worktree it starts in.
+  A question about any other folder is still left to the human.
 - `horchestra-team friction` records what did not work in Horchestra itself, from
   any project, in a private folder; the retro has a layer for it.
 - team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own

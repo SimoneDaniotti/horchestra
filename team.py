@@ -44,7 +44,7 @@ from guides import (  # noqa: E402
     APPROVE_HOW, EXPLORE_GUIDE, FRESH_NOTE, GLOSSARY_RULE, LIGHT_PLAN_GUIDE, PHASE_GUIDE, REPORT_HOWTO,
     RESUME_NOTE, RETRO_GUIDE, SIMPLE_CODE, TASK_HOWTO,
 )
-from screen import PROMPT_CHARS, PROMPT_CONTEXT, _always_option, add_dir_prompt, permission_prompt  # noqa: E402
+from screen import PROMPT_CHARS, PROMPT_CONTEXT, _always_option, folder_question, permission_prompt  # noqa: E402
 from teamfile import (  # noqa: E402
     TEAM_FILE, ORCHESTRATOR, ROLE_RE, SKILL_RE, MEMORY_CHOICES, PROFILE_KINDS, TeamError,
     find_team_file, project_root, is_unsafe_root, load, validate, validate_entry, agy_allow, dump, save, create_team, new_team,
@@ -466,12 +466,31 @@ def is_kit_folder(folder):
     return path == base or path.startswith(base + os.sep)
 
 
-def accept_kit_folder(pane_id, log=print):
-    """Answer Claude's "Adding a new directory" question when it asks about the kit.
+def is_team_worktree(folder):
+    """Whether `folder` is a member worktree Horchestra made in a team's project.
 
-    Every new Claude agent asks once about the kit folder its launch adds;
-    that folder holds only Horchestra's own files, so the answer is always
-    yes. Any other folder is still the human's to answer. True when it answered.
+    That is `<project>/.worktrees/<role>`, a git worktree, in a project
+    whose team.toml is on the restart list (so the human started a team there).
+    """
+    path = os.path.realpath(os.path.expanduser(folder))
+    parent = os.path.dirname(path)
+    if os.path.basename(parent) != worktree.DIR or not os.path.isfile(os.path.join(path, ".git")):
+        return False
+    team_file = os.path.join(os.path.dirname(parent), "team.toml")
+    return any(os.path.realpath(t) == team_file for t in registered())
+
+
+def is_own_folder(folder):
+    return is_kit_folder(folder) or is_team_worktree(folder)
+
+
+def accept_own_folder(pane_id, log=print):
+    """Answer an agent's folder-trust question when the folder is Horchestra's own.
+
+    A new Claude agent asks once about the kit folder its launch adds, and
+    a new Antigravity agent about the member worktree it starts in. Both
+    hold what Horchestra made itself, so the answer is yes. Any other
+    folder is still the human's to answer. True when it answered.
 
     Claude takes the answer only one key at a time: the cursor is moved,
     seen on "Yes", and then Enter goes alone. It may ask again (for
@@ -479,8 +498,8 @@ def accept_kit_folder(pane_id, log=print):
     """
     answered = False
     for _ in range(6):
-        found = add_dir_prompt(hc.read_text(pane_id, lines=40, source="detection"))
-        if not found or not is_kit_folder(found[0]):
+        found = folder_question(hc.read_text(pane_id, lines=40, source="detection"))
+        if not found or not is_own_folder(found[0]):
             break
         folder, moves = found
         for key in moves:
@@ -491,7 +510,7 @@ def accept_kit_folder(pane_id, log=print):
             continue  # read again: Enter only once the cursor is seen on "Yes"
         hc.call("pane", "send-keys", pane_id, "enter")
         if not answered:
-            log(f"let the agent in pane {pane_id} read Horchestra's skills kit ({folder})")
+            log(f"let the agent in pane {pane_id} use {folder} (Horchestra made it)")
         answered = True
         time.sleep(3)
     return answered
@@ -500,10 +519,10 @@ def accept_kit_folder(pane_id, log=print):
 def wait_until_ready(name, pane_id, log=print):
     """The agent is up but asking the human something (e.g. folder trust).
 
-    Only the question about Horchestra's own kit folder is answered here;
+    Only a question about a folder Horchestra made is answered here;
     anything else waits for the human, then this continues.
     """
-    if accept_kit_folder(pane_id, log):
+    if accept_own_folder(pane_id, log):
         ready = hc.call_quiet("agent", "wait", name, "--until", "idle", "--until", "done",
                               "--timeout", "15000", timeout=25)
         if ready is not None:
@@ -1584,7 +1603,7 @@ def wait_until_drawn(pane_id, seconds=30.0):
     deadline = time.monotonic() + seconds
     before = None
     while time.monotonic() < deadline:
-        if accept_kit_folder(pane_id):
+        if accept_own_folder(pane_id):
             before = None
             continue
         screen = hc.read_text(pane_id, lines=40)

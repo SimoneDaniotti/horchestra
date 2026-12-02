@@ -125,13 +125,28 @@ ADD_DIR_SCREEN = """ Adding a new directory:
  Enter to confirm · Esc to cancel"""
 
 
-class KitFolderQuestionTest(JourneyCase):
-    """Claude asks once per session about the kit folder a hire adds with --add-dir."""
+AGY_WORKSPACE_SCREEN = """Accessing workspace:
 
-    def asked(self, folder):
+{folder}
+
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm"""
+
+
+class FolderQuestionTest(JourneyCase):
+    """Claude asks once per session about the kit folder a hire adds with
+    --add-dir; Antigravity asks about the member worktree it starts in."""
+
+    def asked(self, folder, screen=ADD_DIR_SCREEN):
         pane = self.herdr.root_pane(self.herdr.add_tab(self.ws, "x"))
         self.herdr.add_agent(pane, session="sess-x", name="x")
-        self.herdr.set_screen(pane, ADD_DIR_SCREEN.format(folder=folder))
+        self.herdr.set_screen(pane, screen.format(folder=folder))
         team.wait_until_ready("x", pane, log=lambda _m: None)
         asks = [n for n in self.herdr.notifications if n["title"] == "Horchestra: your answer is needed"]
         return [keys for p, keys in self.herdr.sent_keys if p == pane], asks, self.herdr.panes[pane]["screen"]
@@ -152,5 +167,32 @@ class KitFolderQuestionTest(JourneyCase):
             with self.subTest(folder=folder):
                 self.herdr.notifications.clear()
                 keys, asks, _ = self.asked(folder)
+                self.assertEqual(keys, [])
+                self.assertEqual(len(asks), 1)
+
+    def worktree(self, project, where=(".worktrees", "verifier")):
+        path = os.path.join(project, *where)
+        os.makedirs(path)
+        with open(os.path.join(path, ".git"), "w") as fh:
+            fh.write("gitdir: elsewhere\n")
+        return path
+
+    def test_antigravity_s_question_about_a_team_worktree_is_answered_yes(self):
+        self.init_team()
+        keys, asks, screen = self.asked(self.worktree(self.project), AGY_WORKSPACE_SCREEN)
+        self.assertEqual(keys, [["enter"]], "the cursor is on Yes already")
+        self.assertEqual(screen, "")
+        self.assertEqual(asks, [])
+
+    def test_a_worktree_outside_a_started_team_is_left_to_the_human(self):
+        self.init_team()
+        other = self.mkdir("other")
+        for folder in (self.worktree(other), self.worktree(self.project, ("vendor", "lib")),
+                       os.path.join(self.project, ".worktrees"),
+                       os.path.join(self.project, ".worktrees", "not-a-worktree")):
+            with self.subTest(folder=folder):
+                os.makedirs(folder, exist_ok=True)
+                self.herdr.notifications.clear()
+                keys, asks, _ = self.asked(folder, AGY_WORKSPACE_SCREEN)
                 self.assertEqual(keys, [])
                 self.assertEqual(len(asks), 1)

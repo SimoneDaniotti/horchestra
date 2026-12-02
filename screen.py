@@ -62,13 +62,14 @@ def _always_option(options):
 
 
 
-# Claude's question when --add-dir names a folder it has not worked in.
-ADD_DIR_TITLE = "Adding a new directory:"
-ADD_DIR_OPTION_RE = re.compile(r"^([>❯›])?\s*(?:\d\.\s+)?((?:No|Yes)\b.*)$")
+# An agent asking whether it may use a folder: Claude when --add-dir names
+# one it has not worked in, Antigravity for any new workspace folder.
+FOLDER_TITLES = ("Adding a new directory:", "Accessing workspace:")
+FOLDER_OPTION_RE = re.compile(r"^([>❯›])?\s*(?:\d\.\s+)?((?:No|Yes)\b.*)$")
 
 
-def add_dir_prompt(text):
-    """(folder, moves) when `text` ends on Claude's "Adding a new directory" question, else None.
+def folder_question(text):
+    """(folder, moves) when `text` ends on a folder-trust question, else None.
 
     `moves` are the arrow keys that bring the cursor to "Yes" ([] when it
     is there). Claude ignores an Enter sent together with them, so the
@@ -76,19 +77,18 @@ def add_dir_prompt(text):
     A long folder may wrap over lines, so they are joined.
     """
     lines = [line.strip().strip("│").strip() for line in text.rstrip().splitlines()]
-    starts = [i for i, line in enumerate(lines) if line == ADD_DIR_TITLE]
+    starts = [i for i, line in enumerate(lines) if line in FOLDER_TITLES]
     if not starts:
         return None
-    folder, options, cursor = [], [], None
-    reading_folder = True
-    for line in lines[starts[-1] + 1:]:
-        if reading_folder:
-            if line.startswith("This session") or line.startswith("Claude Code"):
-                reading_folder = False
-            elif line:
-                folder.append(line)
-            continue
-        m = ADD_DIR_OPTION_RE.match(line)
+    rest = lines[starts[-1] + 1:]
+    while rest and not rest[0]:
+        rest.pop(0)
+    folder = []
+    while rest and rest[0]:  # the folder, up to the first blank line
+        folder.append(rest.pop(0))
+    options, cursor = [], None
+    for line in rest:
+        m = FOLDER_OPTION_RE.match(line)
         if m:
             if m.group(1):
                 cursor = len(options)

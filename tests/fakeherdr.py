@@ -595,23 +595,24 @@ class FakeHerdr:
         self.sent_keys.append((pane["pane_id"], keys))
         if pane["agent"] and keys.count("ctrl+c") >= 2:
             self._exit_agent(pane)  # two Ctrl+C quit Claude/Codex back to the shell
-        if "Adding a new directory:" in pane["screen"]:
-            self._answer_add_dir(pane, keys)
+        if "Adding a new directory:" in pane["screen"] or "Accessing workspace:" in pane["screen"]:
+            self._answer_folder_question(pane, keys)
         return {}
 
-    def _answer_add_dir(self, pane, keys):
-        """Claude's folder question: arrows move the cursor; Enter counts only
-        on "Yes" and only when sent alone (with other keys it is ignored)."""
+    def _answer_folder_question(self, pane, keys):
+        """A folder-trust question: arrows move the cursor (❯ in Claude, > in
+        Antigravity); Enter counts only on "Yes" and only when sent alone."""
         lines = pane["screen"].split("\n")
-        options = [i for i, line in enumerate(lines) if line.strip(" ❯").startswith(("No,", "Yes,"))]
-        at = next(n for n, i in enumerate(options) if "❯" in lines[i])
+        options = [i for i, line in enumerate(lines) if line.strip(" ❯>").startswith(("No,", "Yes,"))]
+        at = next(n for n, i in enumerate(options) if lines[i].lstrip().startswith(("❯", ">")))
+        glyph = lines[options[at]].lstrip()[0]
         for key in keys:
             if key in ("up", "down"):
                 at = max(0, min(len(options) - 1, at + (1 if key == "down" else -1)))
         for n, i in enumerate(options):
-            lines[i] = (" ❯ " if n == at else "   ") + lines[i].strip(" ❯")
+            lines[i] = (f" {glyph} " if n == at else "   ") + lines[i].strip(" ❯>")
         pane["screen"] = "\n".join(lines)
-        if keys == ["enter"] and lines[options[at]].strip(" ❯").startswith("Yes"):
+        if keys == ["enter"] and lines[options[at]].strip(" ❯>").startswith("Yes"):
             pane["screen"] = ""  # the answered question goes away
 
     def _pane_send_text(self, a):
