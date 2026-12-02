@@ -59,3 +59,42 @@ def _always_option(options):
     return next((n for n, label in sorted(options.items())
                  if n > 1 and label.lower().startswith("yes") and ("always" in label.lower()
                                                                    or "don't ask" in label.lower())), None)
+
+
+
+# Claude's question when --add-dir names a folder it has not worked in.
+ADD_DIR_TITLE = "Adding a new directory:"
+ADD_DIR_OPTION_RE = re.compile(r"^([>❯›])?\s*(?:\d\.\s+)?((?:No|Yes)\b.*)$")
+
+
+def add_dir_prompt(text):
+    """(folder, moves) when `text` ends on Claude's "Adding a new directory" question, else None.
+
+    `moves` are the arrow keys that bring the cursor to "Yes" ([] when it
+    is there). Claude ignores an Enter sent together with them, so the
+    caller presses Enter on its own once the cursor is seen on "Yes".
+    A long folder may wrap over lines, so they are joined.
+    """
+    lines = [line.strip().strip("│").strip() for line in text.rstrip().splitlines()]
+    starts = [i for i, line in enumerate(lines) if line == ADD_DIR_TITLE]
+    if not starts:
+        return None
+    folder, options, cursor = [], [], None
+    reading_folder = True
+    for line in lines[starts[-1] + 1:]:
+        if reading_folder:
+            if line.startswith("This session") or line.startswith("Claude Code"):
+                reading_folder = False
+            elif line:
+                folder.append(line)
+            continue
+        m = ADD_DIR_OPTION_RE.match(line)
+        if m:
+            if m.group(1):
+                cursor = len(options)
+            options.append(m.group(2).lower())
+    yes = next((i for i, label in enumerate(options) if label.startswith("yes")), None)
+    if not folder or yes is None or cursor is None:
+        return None
+    step = "down" if yes > cursor else "up"
+    return "".join(folder), [step] * abs(yes - cursor)

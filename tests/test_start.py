@@ -108,3 +108,49 @@ class RestrictionTest(JourneyCase):
     def test_an_mcp_that_cannot_be_read_stops_the_start(self):
         with self.assertRaises(team.TeamError):
             self.args_for(mcps=["missing"])
+
+
+ADD_DIR_SCREEN = """ Adding a new directory:
+
+ {folder}
+
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ ❯ No, exit
+   Yes, add it
+
+ Enter to confirm · Esc to cancel"""
+
+
+class KitFolderQuestionTest(JourneyCase):
+    """Claude asks once per session about the kit folder a hire adds with --add-dir."""
+
+    def asked(self, folder):
+        pane = self.herdr.root_pane(self.herdr.add_tab(self.ws, "x"))
+        self.herdr.add_agent(pane, session="sess-x", name="x")
+        self.herdr.set_screen(pane, ADD_DIR_SCREEN.format(folder=folder))
+        team.wait_until_ready("x", pane, log=lambda _m: None)
+        asks = [n for n in self.herdr.notifications if n["title"] == "Horchestra: your answer is needed"]
+        return [keys for p, keys in self.herdr.sent_keys if p == pane], asks, self.herdr.panes[pane]["screen"]
+
+    def test_the_question_about_the_kit_is_answered_yes(self):
+        keys, asks, screen = self.asked(os.path.join(self.state, "kit", "member"))
+        self.assertEqual(keys, [["down"], ["enter"]], "one key at a time: Claude ignores Enter sent with the arrow")
+        self.assertEqual(screen, "", "the question is gone")
+        self.assertEqual(asks, [], "the human is not asked")
+
+    def test_a_kit_path_that_wraps_on_screen_is_still_the_kit(self):
+        keys, _, _ = self.asked(os.path.join(self.state, "ki") + "\n t/member")
+        self.assertEqual(keys, [["down"], ["enter"]])
+
+    def test_any_other_folder_is_left_to_the_human(self):
+        for folder in (self.project, os.path.join(self.state, "kitchen"),
+                       os.path.join(self.state, "kit", "..", "settings")):
+            with self.subTest(folder=folder):
+                self.herdr.notifications.clear()
+                keys, asks, _ = self.asked(folder)
+                self.assertEqual(keys, [])
+                self.assertEqual(len(asks), 1)
