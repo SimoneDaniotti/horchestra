@@ -2630,6 +2630,9 @@ def hire(args, undo=None):
         if not args.arg and card.get("model"):
             member["args"] = ["--model", card["model"]]
         factory.apply_card(member, card)
+        if not os.path.isfile(os.path.join(roles.roles_root(space.root), args.role, factory.LOCAL_MD)):
+            notes.append(f"{name} is the general role: write how it works here in .orchestra/roles/{args.role}/"
+                         f"{factory.LOCAL_MD}, show it to the human, then `horchestra-team respawn {args.role}`")
         for note in notes:
             print(f"note: {note}")
         if card.get("needs"):

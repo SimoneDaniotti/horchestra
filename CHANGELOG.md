@@ -80,6 +80,8 @@
 - `horchestra-team up` is the only way to start an orchestrator. `claude --agent
   orchestrator`, which started one without its kit and hooks, is gone: setup
   removes its agent file, and the map no longer suggests it.
+- Factory roles are short and general; the orchestrator adapts each to the
+  project in ROLE.local.md, which the human sees at the hire.
 - Hiring a new kind of role, the orchestrator checks the factory, the kit and
   the project for its method, and only then may propose one public skill, in
   the same message as the role.

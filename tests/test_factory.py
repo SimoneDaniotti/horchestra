@@ -281,8 +281,14 @@ class FactoryJourneyTest(JourneyCase):
         self.assertEqual((member["args"], member["call_when"]), (["--model", "opus"], "results tables"))
         agent = self.agent_file("analyst")
         self.assertIn("Codeword HERON", agent)
-        self.assertIn("## In this project", agent)
+        self.assertIn("## In this project (this comes first where it differs)", agent)
         self.assertIn("Data on /Volumes/X.", agent)
+
+    def test_a_hire_without_an_adaptation_says_to_write_one(self):
+        out = self.ok("hire", "econ", "--from-factory", "--task", "t")
+        self.assertIn("write how it works here in .orchestra/roles/econ/ROLE.local.md", out)
+        write(os.path.join(self.project, ".orchestra", "roles", "analyst", "ROLE.local.md"), "here")
+        self.assertNotIn("write how it works here", self.ok("hire", "analyst", "--from-factory", "econ", "--task", "t"))
 
     def test_a_projects_limits_come_from_the_hire_and_reach_the_launch(self):
         write(os.path.join(self.project, ".orchestra", "mcps", "zotero.json"),

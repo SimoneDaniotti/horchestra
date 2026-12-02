@@ -198,7 +198,7 @@ def load(team_root, team, member, user_skills_dir=None, extra_skills=()):
             with open(local_md) as fh:
                 local = fh.read().strip()
             if local:
-                text = ((text or "") + "\n\n## In this project\n\n" + local).strip()
+                text = ((text or "") + "\n\n## In this project (this comes first where it differs)\n\n" + local).strip()
         own = skills_in(folder)
     deny = _strings(team.get("deny_skills"), "deny_skills") + _strings(member.get("deny_skills"), "deny_skills")
     uses = _strings(member.get("uses_skills"), "uses_skills")

@@ -667,7 +667,7 @@ horchestra-team factory reject              # sets the proposals aside (git stas
 
 | In the factory | In the project |
 | --- | --- |
-| `roles/<role>/ROLE.md`: the general prompt | `.orchestra/roles/<role>/ROLE.local.md`: this project's facts, added after it |
+| `roles/<role>/ROLE.md`: a short, general prompt, how the role works anywhere | `.orchestra/roles/<role>/ROLE.local.md`: the orchestrator's adaptation to this project, read after it |
 | `skills/<skill>/`: shared skills, each stored once | `.orchestra/roles/<role>/.claude/skills/`: extra skills, kept by upgrades |
 | `roles/<role>/role.toml`: purpose, when to use it, what it needs, kind, model, skills, working agreement | team.toml: MCPs (`--mcp`, from `.orchestra/mcps/<name>.json`), `--writes` paths, `--agy-allow` |
 | `orchestrator/<topic>.md`: rules every orchestrator reads | |

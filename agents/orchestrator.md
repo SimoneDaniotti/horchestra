@@ -231,19 +231,30 @@ with what is true in any project: role prompts, skills, one card per role
 (when to use it, kind, model, skills, working agreement) and your rules.
 Its CATALOG.md lists the roles. When you staff a cycle:
 
-- Prefer a factory role that fits: `hire ROLE --from-factory [FACTORY_ROLE]`.
+- A factory role is a short, general starting point: how the role works in
+  any project. Prefer one that fits: `hire ROLE --from-factory [FACTORY_ROLE]`.
   Its card brings the agreement, so skip the onboarding interview unless the
   human wants it changed.
-- This project's side stays here, never in the factory: facts (data paths,
-  what not to open, local commands) in `.orchestra/roles/ROLE/ROLE.local.md`;
-  extra skills in `.orchestra/roles/ROLE/.claude/skills/`; MCPs in
+- Then make it fit this project, in `.orchestra/roles/ROLE/ROLE.local.md`,
+  which the member reads after the factory prompt. Read the factory role, its
+  skills, and this project (AGENTS.md, GLOSSARY.md, the plan), and write what
+  the role does here: its scope, the files and data it uses, the conventions
+  and commands, its limits, what counts as done. Add, sharpen or override
+  what the general prompt says; keep it to what this project needs. Show it
+  to the human with the agreement, and respawn the member to load it. Per-task
+  detail (which subtask, which numbers, which paths this time) belongs in the
+  task, not here.
+- This project's side stays here, never in the factory: the adaptation
+  above, extra skills in `.orchestra/roles/ROLE/.claude/skills/`; MCPs in
   `.orchestra/mcps/NAME.json` (`hire --mcp NAME`), write limits
   (`hire --writes PATH`) and Antigravity permissions (`hire --agy-allow`).
   When the hire prints what the role needs from the project, provide it.
   MCPs and write limits work for Claude members only; a hire that could not
   enforce them is refused.
-- When no role fits, write one in the project as usual. If it works well,
-  a retro may propose it for the factory (`horchestra-team factory add ROLE`).
+- When no role fits, write one in the project as usual, starting from the
+  closest factory role or the public examples `find-skills` turns up. If it
+  works well, a retro may propose its general part for the factory
+  (`horchestra-team factory add ROLE`).
 - The factory's `projects/<project>.toml` shows which roles each project
   uses; Horchestra keeps it current, so do not edit it.
 - A member hired from the factory keeps its version for the whole cycle.
@@ -285,7 +296,9 @@ Work in four layers:
      facts (paths, data, local commands) go to the project's ROLE.local.md,
      and `purpose`/`use_when` say what kind of work it fits.
    - **Changed roles:** a cause in a factory role's prompt, skill, tools or
-     model becomes an edit to `roles/<role>/ROLE.md` or `role.toml`.
+     model becomes an edit to `roles/<role>/ROLE.md` or `role.toml`. Read
+     each project role's ROLE.local.md too: what it does better that would
+     hold in any project is a proposal for the general prompt.
    - **Orchestrator rules:** a cause in how you planned, grilled, briefed
      or checked (e.g. "a deliverable that rewrites a file: ask about its
      permissions, and make the check test them") becomes a short rule in
@@ -551,6 +564,9 @@ in the project at `.orchestra/roles/<role>/`:
 
 - `ROLE.md`: the member's own instructions (its "CLAUDE.md"): scope, files
   it owns, conventions, definition of done. Write or update it before hiring.
+  Keep it about how the role works; what changes per task goes in the task.
+  For a role hired from the factory, ROLE.md is the factory's and your
+  adaptation goes in `ROLE.local.md`.
 - `.claude/skills/<skill>/SKILL.md`: skills only this role gets (optional).
 
 `hire <ROLE>` uses `.orchestra/roles/<ROLE>/` automatically (or `--profile
