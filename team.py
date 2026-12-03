@@ -480,16 +480,30 @@ def is_team_worktree(folder):
     return any(os.path.realpath(t) == team_file for t in registered())
 
 
+def factory_dirs():
+    """The factory folder for a Claude orchestrator's --add-dir ([] when there is none).
+
+    A retro leaves its proposals there, uncommitted, for the human to accept;
+    without the folder Claude Code refuses those writes as outside the project.
+    """
+    return [factory.root()] if factory.exists() else []
+
+
+def is_factory_folder(folder):
+    return bool(factory_dirs()) and os.path.realpath(os.path.expanduser(folder)) == os.path.realpath(factory.root())
+
+
 def is_own_folder(folder):
-    return is_kit_folder(folder) or is_team_worktree(folder)
+    return is_kit_folder(folder) or is_team_worktree(folder) or is_factory_folder(folder)
 
 
 def accept_own_folder(pane_id, log=print):
     """Answer an agent's folder-trust question when the folder is Horchestra's own.
 
-    A new Claude agent asks once about the kit folder its launch adds, and
-    a new Antigravity agent about the member worktree it starts in. Both
-    hold what Horchestra made itself, so the answer is yes. Any other
+    A new Claude agent asks once about the kit folder its launch adds (and
+    an orchestrator about the factory, where its retro proposals go), and a
+    new Antigravity agent about the member worktree it starts in. Horchestra
+    made each of them, so the answer is yes. Any other
     folder is still the human's to answer. True when it answered.
 
     Claude takes the answer only one key at a time: the cursor is moved,
@@ -893,7 +907,7 @@ def orchestrator_args(space, team):
         chosen = any(a.split("=", 1)[0] == "--model" for a in args)
         model = [] if chosen else ["--model", ORCHESTRATOR_MODEL]
         # --add-dir is variadic, so the user's args (flags) follow it.
-        dirs = kit_dirs(team, "orchestrator")
+        dirs = kit_dirs(team, "orchestrator") + factory_dirs()
         args = orchestrator_settings(space, team) + model + (["--add-dir", *dirs] if dirs else []) + args
     if kind == "claude" and os.path.isfile(agent_file()):
         # The installed session agent carries the protocol, and
@@ -3288,6 +3302,9 @@ def factory_add(args, path):
     factory.import_role(path, folder, name, entry)
     factory.catalog(path)
     print(f"proposed roles/{name} in the factory (uncommitted); the human accepts or rejects it")
+    print(f"note: this is a copy of the project's role as it is. Rewrite {os.path.join(path, 'roles', name)}/ROLE.md "
+          "and role.toml so they hold in any project: this project's paths, data, tools and numbers stay in its "
+          f"ROLE.local.md")
     left = [key for key in factory.PROJECT_FIELDS if entry.get(key)]
     if left:
         print(f"note: {', '.join(left)} stay in this project's {TEAM_FILE}")

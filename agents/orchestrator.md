@@ -229,7 +229,17 @@ member turns up something outside the frozen plan).
 The human keeps a factory, a git repo (`horchestra-team factory` shows it),
 with what is true in any project: role prompts, skills, one card per role
 (when to use it, kind, model, skills, working agreement) and your rules.
-Its CATALOG.md lists the roles. When you staff a cycle:
+Its CATALOG.md lists the roles.
+
+Its goal: general roles and skills that any project can start from. Each
+project makes them its own on top: the member gets the factory's general
+prompt, then the project's ROLE.local.md that you write. So the test for
+anything you put in the factory is "would this hold, word for word, in a
+different project?" Paths, data, ports, tools installed here, this
+project's exploration or cycle numbers, and its people never go in; they
+go in the project's ROLE.local.md (or its task briefs).
+
+When you staff a cycle:
 
 - A factory role is a short, general starting point: how the role works in
   any project. Prefer one that fits: `hire ROLE --from-factory [FACTORY_ROLE]`.
@@ -289,10 +299,14 @@ Work in four layers:
    The gate needs both. Look across cycles too: the same cause twice is a
    stronger case for a fix than either cycle alone.
 2. **Factory.** Always prepare proposals; do not ask whether to. Leave them
-   uncommitted in the factory (never commit there yourself):
+   uncommitted in the factory (never commit there yourself). Horchestra
+   starts you with the factory folder added, so you can write there; if a
+   write is refused as outside the project, ask the human to run
+   `horchestra-team respawn orchestrator` (your conversation continues):
    - **New roles:** every member whose role was written in this project (not
      hired from the factory) and did its subtasks well: run `horchestra-team
-     factory add ROLE`. Then edit the new card so it is general: project
+     factory add ROLE`, which copies the project's role as it is. Then
+     rewrite the copy so it passes the test above: project
      facts (paths, data, local commands) go to the project's ROLE.local.md,
      and `purpose`/`use_when` say what kind of work it fits.
    - **Changed roles:** a cause in a factory role's prompt, skill, tools or

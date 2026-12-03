@@ -482,6 +482,24 @@ class FactoryJourneyTest(JourneyCase):
         self.assertEqual(factory.read_index(self.factory, "proj"), {})
         self.assertIn("used by: no project yet", self.ok("factory"))
 
+    def test_adding_a_project_role_says_to_make_it_general(self):
+        write(os.path.join(self.project, ".orchestra", "roles", "writer", "ROLE.md"), "Writes docs/explore/002.")
+        self.hire("writer", "t")
+        out = self.ok("factory", "add", "writer")
+        self.assertIn("proposed roles/writer", out)
+        self.assertIn("so they hold in any project", out)
+
+    def test_the_orchestrator_may_write_its_proposals_in_the_factory(self):
+        space = team.Space(self.ws, self.team_file, team.load(self.team_file))
+        args = team.orchestrator_args(space, space.team)
+        self.assertIn(self.factory, args[args.index("--add-dir") + 1:])
+        self.assertTrue(team.is_own_folder(self.factory))
+        self.assertFalse(team.is_own_folder(os.path.join(self.factory, "roles")))
+        with mock.patch.dict(os.environ, {"HORCHESTRA_FACTORY": os.path.join(self.tmp, "none")}):
+            args = team.orchestrator_args(space, space.team)
+            self.assertNotIn(os.path.join(self.tmp, "none"), args)
+            self.assertFalse(team.is_own_folder(os.path.join(self.tmp, "none")))
+
     def test_a_role_with_unaccepted_changes_is_not_hired(self):
         # Its version would name a commit that does not hold what gets copied.
         for change in ("ROLE.md", os.path.join(".claude", "skills", "new", "SKILL.md")):

@@ -95,6 +95,11 @@
   do not block it.
 - The file viewer wraps long lines in diffs, as it does in rendered
   Markdown, instead of cutting them at the pane's edge; `w` unwraps them.
+- A Claude orchestrator starts with the factory folder added, so a retro can
+  leave its proposals there (Horchestra answers Claude's question about that
+  folder). The guide states the factory's goal: general roles and skills,
+  made the project's own in ROLE.local.md; `factory add` says to rewrite
+  the copy it makes until it would hold in any project.
 - `horchestra-team friction` records what did not work in Horchestra itself, from
   any project, in a private folder; the retro has a layer for it.
 - team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own
