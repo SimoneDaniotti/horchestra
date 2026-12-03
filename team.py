@@ -946,7 +946,12 @@ def orchestrator_args(space, team):
 
 
 def start_orchestrator(space, team, near_pane):
-    """Start the orchestrator in the caller's shell pane, or split beside it."""
+    """Start the orchestrator in the caller's shell pane, or split beside it.
+
+    One that only quit comes back with its recorded conversation.
+    """
+    if resume_from_record(space, ORCHESTRATOR):
+        return space.pane(ORCHESTRATOR)
     kind = team["orchestrator"].get("kind", "claude")
     protocol = orchestrator_protocol(space, team)
     args = orchestrator_args(space, team)
@@ -1015,8 +1020,14 @@ def member_cwd(space, member):
 
 
 def spawn_member(space, team, member, task=None):
-    refresh_kit(team)
+    """Start `member` in its pane: with its recorded conversation when it has one, else a new one."""
     role = member["role"]
+    if resume_from_record(space, role):
+        pane = space.pane(role)
+        if task:  # its standing brief is in the conversation already
+            deliver(pane["pane_id"], member_brief(member, task))
+        return pane
+    refresh_kit(team)
     cwd = member_cwd(space, member)
     kind = member.get("kind") or team.get("default_kind", "claude")
     profile = load_profile(space, member)
@@ -1231,9 +1242,9 @@ def respawn(space, role, force=False, log=print):
     quit_agent(pane["pane_id"])
     try:
         start_agent(name, "claude", pane["pane_id"], args)
-    except TeamError:
+    except TeamError as exc:
         if not name_stuck_on(name, pane["pane_id"]):
-            raise
+            raise TeamError(f"{exc}. {after_failed_start(space, role, name, pane, session)}") from exc
         # Herdr kept the name on this pane after its agent exited. Never
         # leave the role without its agent: start it in a fresh pane and
         # close the dead one, which releases the name.
@@ -1246,6 +1257,26 @@ def respawn(space, role, force=False, log=print):
         entry["profile_applied"] = True
     save(space.team_file, space.team)
     wait_for_session(space, pane["pane_id"])
+
+
+def after_failed_start(space, role, name, pane, session):
+    """What became of `role` after its restart with the current profile failed, as a sentence.
+
+    The agent has quit by now. Bring the conversation back as it was, so the
+    role is not left stopped; a member with limits stays stopped instead,
+    because a plain resume would run it without them.
+    """
+    import toggle  # noqa: PLC0415 - only this failure path needs it
+
+    kept = f"{role} is stopped and its conversation is kept; `horchestra-team sync` resumes it"
+    if (role != ORCHESTRATOR and limited(space.entry(role))) or not toggle.is_plain_shell(pane["pane_id"]):
+        return kept
+    try:
+        start_agent(name, "claude", pane["pane_id"], ["--resume", session])
+    except (TeamError, hc.HerdrError):
+        return kept
+    return (f"{role} runs without its current profile, in the same conversation; fix the cause, then "
+            f"`horchestra-team respawn {role}`")
 
 
 def name_stuck_on(name, pane_id):
@@ -1726,7 +1757,7 @@ def resume_from_record(space, role, log=print):
     if not found:
         return False
     kind, session, pane = found
-    log(f"Herdr did not resume {role}; resuming its conversation {session} from team.toml…")
+    log(f"resuming {role}'s conversation {session} from team.toml…")
     start_agent(space.agent_name(role), kind, pane["pane_id"], resume_launch(space, role, kind, session))
     space.refresh()
     remember_name(space, role, space.agent_name(role))
@@ -1789,10 +1820,16 @@ def finish_restore(space, live, st, log=print):
     if stopped:
         note += (f"Stopped, because their write limits or MCPs could not be restored: {', '.join(stopped)} "
                  "(fix team.toml or .orchestra/mcps, then `horchestra-team sync`). ")
-    if failed:
-        note += (f"Could not re-apply role profiles to: {', '.join(failed)} (they run "
+    space.refresh()
+    down = [role for role in failed if not (space.pane(role) or {}).get("agent")]
+    plain = [role for role in failed if role not in down]
+    if plain:
+        note += (f"Could not re-apply role profiles to: {', '.join(plain)} (they run "
                  "without their role instructions and skill rules; try "
                  "`horchestra-team respawn <role>`). ")
+    if down:
+        note += (f"Not running, because their restart failed: {', '.join(down)} (their conversations "
+                 "are kept; `horchestra-team sync` resumes them). ")
     if ORCHESTRATOR in from_record:
         orch, problem = space.verified_pane(ORCHESTRATOR)
         if orch:

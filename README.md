@@ -88,7 +88,9 @@ exists. Later, in the project folder:
 | restart the running orchestrator, keeping its conversation | `horchestra-team respawn orchestrator` |
 
 After a Herdr restart the team comes back by itself. When the orchestrator has
-quit, `up` starts a new conversation.
+quit, `up` resumes its conversation; a member that is not running comes back
+with its conversation on `sync`. A new conversation starts only when none is
+recorded.
 
 Then tell it what you want, or just "set up the team". On its first turn it:
 

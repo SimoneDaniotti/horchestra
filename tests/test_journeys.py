@@ -460,7 +460,7 @@ class RestartJourneyTest(JourneyCase):
         self.herdr.simulate_restart(not_resumed=[be])
 
         log = self.restore()
-        self.assertIn("Herdr did not resume be; resuming its conversation", log)
+        self.assertIn("resuming be's conversation", log)
         p = self.herdr.pane(be)
         self.assertEqual((p["agent"], p["agent_session"]["value"]), ("claude", session), "same conversation")
         args = self.herdr.launches_of(be)[-1]["args"]
@@ -793,3 +793,88 @@ class ForgetJourneyTest(JourneyCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeptConversationTest(JourneyCase):
+    """An agent that is not running is started with its recorded conversation, never a new one."""
+
+    def build_team(self):
+        self.make_profile("fe")
+        self.init_team()
+        return self.hire("fe", "frontend")
+
+    def test_a_member_whose_restart_failed_comes_back_with_its_conversation(self):
+        fe = self.build_team()
+        session = self.member("fe")["session"]
+        for _ in range(2):  # with its profile, then without
+            self.herdr.inject_error(("agent", "start"), "timeout", "claude did not start")
+        code, _, err = self.run_team("respawn", "fe")
+        self.assertEqual(code, 1)
+        self.assertIn("could not start", err)
+
+        out = self.ok("sync")
+        self.assertIn("resuming fe's conversation", out)
+        p = self.herdr.pane(fe)
+        self.assertEqual((p["agent"], p["agent_session"]["value"]), ("claude", session), "same conversation")
+        args = self.herdr.launches_of(fe)[-1]["args"]
+        self.assertEqual(args[:2], ["--resume", session])
+        self.assertEqual(arg_after(args, "--agent"), "horchestra-fe", "with its profile")
+        self.assertEqual(self.member("fe")["session"], session, "team.toml still points at it")
+        self.assertEqual([t for t in self.herdr.prompts_to(fe) if t.startswith("Your brief")][1:], [],
+                         "its brief is in the conversation already")
+
+    def test_a_failed_restart_leaves_the_member_running_when_it_can(self):
+        fe = self.build_team()
+        session = self.member("fe")["session"]
+        self.herdr.inject_error(("agent", "start"), "timeout", "unknown option")
+        code, _, err = self.run_team("respawn", "fe")
+        self.assertEqual(code, 1)
+        self.assertIn("runs without its current profile", err)
+        p = self.herdr.pane(fe)
+        self.assertEqual((p["agent"], p["agent_session"]["value"]), ("claude", session))
+        self.assertEqual(self.herdr.launches_of(fe)[-1]["args"], ["--resume", session])
+        self.assertTrue(self.member("fe")["profile_applied"], "so the next Herdr restart tries again")
+
+    def test_a_member_with_limits_is_never_restarted_without_them(self):
+        fe = self.build_team()
+        data = self.team_data()
+        next(m for m in data["member"] if m["role"] == "fe")["writes"] = ["src/**"]
+        team.save(self.team_file, data)
+        self.ok("respawn", "fe")
+        launches = len(self.herdr.launches_of(fe))
+        self.herdr.inject_error(("agent", "start"), "timeout", "unknown option")
+        code, _, err = self.run_team("respawn", "fe")
+        self.assertEqual(code, 1)
+        self.assertIsNone(self.herdr.pane(fe)["agent"], "stopped, not running unlimited")
+        self.assertEqual(len(self.herdr.launches_of(fe)), launches)
+        self.assertIn("horchestra-team sync", err)
+
+    def test_up_resumes_an_orchestrator_that_quit(self):
+        self.build_team()
+        session = self.team_data()["orchestrator"]["session"]
+        self.herdr._exit_agent(self.herdr.panes[self.orch])
+        self.ok("up", "--no-map")
+        p = self.herdr.pane(self.orch)
+        self.assertEqual((p["agent"], p["agent_session"]["value"]), ("claude", session), "same conversation")
+        self.assertEqual(self.team_data()["orchestrator"]["session"], session)
+
+    def restart_note(self, failures):
+        fe = self.build_team()
+        self.herdr.simulate_restart()
+        for _ in range(failures):
+            self.herdr.inject_error(("agent", "start"), "timeout", "unknown option")
+        self.restore()
+        note = [t for t in self.herdr.prompts_to(self.orch) if t.startswith("[horchestra] Herdr restarted")][0]
+        return fe, note
+
+    def test_after_a_herdr_restart_the_orchestrator_hears_which_members_are_down(self):
+        fe, note = self.restart_note(failures=2)
+        self.assertIsNone(self.herdr.pane(fe)["agent"])
+        self.assertIn("Not running, because their restart failed: fe", note)
+        self.assertNotIn("Could not re-apply", note)
+
+    def test_and_which_only_run_without_their_profile(self):
+        fe, note = self.restart_note(failures=1)
+        self.assertEqual(self.herdr.pane(fe)["agent"], "claude")
+        self.assertIn("Could not re-apply role profiles to: fe", note)
+        self.assertNotIn("Not running", note)

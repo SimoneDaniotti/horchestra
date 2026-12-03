@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An agent that is not running is started with its recorded conversation:
+  `up` for an orchestrator that quit, `sync` for a member. Before, both started
+  a new conversation and team.toml lost the old one. When `respawn` cannot
+  start an agent with its current profile, it resumes the conversation as it
+  was (a member with write limits or MCPs stays stopped instead) and says so.
 - Tasks: `assign` gives a member a numbered task, `done` / `blocked` close it
   and tell the orchestrator, `tasks` and `cancel` manage them. `hire --task`
   records task #1. Stored in `.orchestra/tasks.json`, under a lock.
