@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An approval given by answering the question is no longer lost when Claude
+  Code has already stored its next request: that entry repeats the answer
+  without the record of what was picked, and Horchestra read it as "not
+  Approve".
 - The human's decisions (`cycle approve`, `factory init`, `accept` and
   `reject`, `friction approve` and `decline`) share one check, in `human.py`.
   It refuses a command that an agent started, whatever pane the command says

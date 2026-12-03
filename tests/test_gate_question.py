@@ -39,7 +39,7 @@ class GateQuestionTest(JourneyCase):
             for b in blocks:
                 fh.write(json.dumps({"message": {"content": [b]}}) + "\n")
 
-    def answer(self, given, label="Approve", call="toolu_1", notes=None, result=True, error=False):
+    def answer(self, given, label="Approve", call="toolu_1", notes=None, result=True, error=False, later=()):
         """Record the question and its answer, and run what the hook starts; returns what it said."""
         text = given["questions"][0]["question"]
         blocks = [{"message": {"content": [{"type": "tool_use", "id": "toolu_1", "name": "AskUserQuestion",
@@ -49,6 +49,7 @@ class GateQuestionTest(JourneyCase):
                                                     "is_error": error, "content": "..."}]},
                            "toolUseResult": {"answers": {text: label},
                                              "annotations": {text: {"notes": notes}} if notes else {}}})
+        blocks += list(later)
         with open(self.transcript, "w") as fh:
             fh.writelines(json.dumps(b) + "\n" for b in blocks)
         with mock.patch.object(team, "ANSWER_WAIT", 0):
@@ -63,6 +64,13 @@ class GateQuestionTest(JourneyCase):
         with mock.patch.object(team, "ANSWER_WAIT", 0):  # the same answer opens nothing more
             self.assertIn("changed since", self.refused("cycle", "approve", "--answered", "toolu_1"))
         self.assertIn("only the human", self.refused("cycle", "approve"))
+
+    def test_a_copy_of_the_answer_later_in_the_transcript_does_not_hide_it(self):
+        # Claude Code also stores the request it sends next: the same answer block, without the record.
+        copy = {"type": "api-request-blob", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": "..."}]}}
+        self.assertIn("approved the alignment", self.answer(self.ask(), later=[copy]))
+        self.assertEqual(self.cyc()["phase"], "plan")
 
     def test_no_question_from_a_session_without_the_hook(self):
         path = self.launch_settings()

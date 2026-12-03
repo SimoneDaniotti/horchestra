@@ -131,7 +131,8 @@ def _recorded(path, tool_use_id):
         for entry, block in _blocks(path, tool_use_id):
             if block.get("type") == "tool_use" and block.get("name") == TOOL:
                 given = block.get("input") or {}
-            elif block.get("type") == "tool_result":
+            elif block.get("type") == "tool_result" and "toolUseResult" in entry:
+                # Without the record it is a copy: Claude Code also stores the request it sends next.
                 result = entry.get("toolUseResult")
                 result = result if isinstance(result, dict) and not block.get("is_error") else {}
     except OSError:
