@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import herdr_client as hc  # noqa: E402
 import activity  # noqa: E402
+import board  # noqa: E402
 import cycles  # noqa: E402
 import explore  # noqa: E402
 import friction  # noqa: E402
@@ -3213,8 +3214,8 @@ def factory_problems():
     if not factory.exists():
         return []
     if factory.dirty():
-        return [f"the factory ({factory.root()}) has proposals waiting: the human accepts or rejects each kind "
-                "in the agent map (`m`, then `y y` or `n n`)"]
+        return [f"the factory ({factory.root()}) has proposals waiting: ask the human with the question "
+                "`horchestra-team retro ask` gives, or they decide in the agent map (`m`, then `y y` or `n n`)"]
     return []
 
 
@@ -3351,16 +3352,9 @@ def factory_accept(args, path):
     human_only({"agent": _caller_is_agent()}, "accepts factory proposals")
     message = " ".join(args.message or [])
     if args.kind:
-        paths = factory.pending(path).get(args.kind, [])
-        if not paths:
-            print(f"no {factory.kind_label(args.kind).lower()} wait to be accepted")
-            return
-        if args.kind == "roles":
-            factory.catalog(path)
-            paths = paths + ["CATALOG.md"]
-        message = message or f"accept proposed {factory.kind_label(args.kind).lower()}: " + ", ".join(
-            proposal_names(args.kind, paths))
-    elif not factory.dirty(path):
+        print(accept_kind(path, args.kind, message))
+        return
+    if not factory.dirty(path):
         print("nothing to accept")
         return
     elif not message:
@@ -3368,11 +3362,38 @@ def factory_accept(args, path):
     else:
         factory.catalog(path)
         paths = None
+    print(commit_proposals(path, message, paths))
+
+
+def accept_kind(path, kind, message=""):
+    """Commit one kind of the factory's proposals (the human decided: map, question or terminal)."""
+    paths = factory.pending(path).get(kind, [])
+    if not paths:
+        return f"no {factory.kind_label(kind).lower()} wait to be accepted"
+    if kind == "roles":
+        factory.catalog(path)
+        paths = paths + ["CATALOG.md"]
+    message = message or f"accept proposed {factory.kind_label(kind).lower()}: " + ", ".join(
+        proposal_names(kind, paths))
+    return commit_proposals(path, message, paths)
+
+
+def commit_proposals(path, message, paths):
     if not re.match(r"^\S+ \w+(\(.+\))?: ", message):
         message = "♻️ refactor: " + message
     factory.commit(path, message, files=paths)
     settle_catalog(path)
-    print(f"accepted: {message}")
+    return f"accepted: {message}"
+
+
+def reject_kind(path, kind):
+    """Set one kind of the factory's proposals aside (git stash, so nothing is lost)."""
+    only = factory.pending(path).get(kind, [])
+    if not only:
+        return f"no {factory.kind_label(kind).lower()} wait to be rejected"
+    factory.git(path, "stash", "push", "-u", "-m", f"horchestra: rejected proposals {tasks.stamp()}", "--", *only)
+    settle_catalog(path)
+    return f"rejected {', '.join(only)}; kept in `git -C {path} stash list`"
 
 
 def factory_reject(args, path):
@@ -3385,10 +3406,11 @@ def factory_reject(args, path):
     if any(p.startswith("..") for p in only):
         raise TeamError("reject takes paths inside the factory")
     if args.kind:
-        only = factory.pending(path).get(args.kind, [])
-        if not only:
-            print(f"no {factory.kind_label(args.kind).lower()} wait to be rejected")
-            return
+        print(reject_kind(path, args.kind))
+        left = factory.dirty(path)
+        if left:
+            print(f"still pending:\n{left}")
+        return
     factory.git(path, "stash", "push", "-u", "-m", f"horchestra: rejected proposals {tasks.stamp()}",
                 *(["--"] + only if only else []))
     settle_catalog(path)
@@ -3723,7 +3745,13 @@ def _retro(space, me, action, args):
             print(f"cycle {n:03d} \"{c['title']}\"")
             print_sessions(space, c)
         return
+    if action == "decide":
+        decide_answered(space, args.answered)
+        return
     refuse_members(space, me, f"`retro {action}`")
+    if action == "ask":
+        ask_decisions(space)
+        return
     if action == "start":
         require_orchestrator_kit(space, "starting a retro")
         state = retros.start(space.root)
@@ -3849,10 +3877,10 @@ def ask_gate(space):
                        indent=2, ensure_ascii=False))
 
 
-def start_answer_worker(tool_use_id, file):
+def start_answer_worker(tool_use_id, file, command=None):
     import subprocess
     argv = [os.path.join(PLUGIN_ROOT, "bin", "horchestra-team")] + (["--file", file] if file else [])
-    subprocess.Popen([sys.executable] + argv + ["cycle", "approve", "--answered", tool_use_id],
+    subprocess.Popen([sys.executable] + argv + (command or ["cycle", "approve", "--answered", tool_use_id]),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
 
@@ -3866,10 +3894,80 @@ def gate_hook(stdin, args):
     except (ValueError, KeyError, TypeError, AttributeError):
         return
     if not text:
+        if gate_question.decision_texts(payload["tool_input"]):
+            start_answer_worker(call, args.file, ["retro", "decide", "--answered", call])
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
+                  "[horchestra] The answers are being checked. End your turn: Horchestra tells you what was decided."}}))
         return  # some other question
     start_answer_worker(call, args.file)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
           "[horchestra] The answer is being checked. End your turn: Horchestra tells you whether the gate opened."}}))
+
+
+def factory_read(rel):
+    """A factory file's fingerprint for a decision question ("gone" once deleted)."""
+    try:
+        with open(os.path.join(factory.root(), rel), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return "gone"
+
+
+def ask_decisions(space):
+    """Print the question with which the human decides the retro's proposals, e.g. in the Claude app."""
+    if space.team["orchestrator"].get("kind", "claude") != "claude":
+        raise TeamError("only a Claude orchestrator can ask: the human decides in the agent map (`m`)")
+    if not gate_hook_loaded(space):
+        raise TeamError("this orchestrator session lacks the hook that notices the answer: ask the human to "
+                        "decide in the agent map (`m`), or to have you respawned first")
+    blocks = board.decisions(space.root)
+    if not blocks:
+        raise TeamError("nothing waits for the human to decide")
+    print("Summarise in chat what each proposal is and why (on the phone the human cannot open the files). "
+          f"Then call {gate_question.TOOL} with exactly this input, nothing added:\n"
+          + json.dumps(gate_question.decisions_input(blocks, factory_read), indent=2, ensure_ascii=False))
+
+
+def decide_answered(space, call):
+    """Apply the human's answers to a decision question, read from the orchestrator's transcript."""
+    orch = space.pane(ORCHESTRATOR) or {}
+    session = str((orch.get("agent_session") or {}).get("value") or "")
+    try:
+        blocks = board.decisions(space.root)
+        expected = gate_question.decisions_input(blocks, factory_read)
+        deadline, answers = time.monotonic() + ANSWER_WAIT, None
+        while answers is None:
+            path = activity.locate("claude", session)
+            answers = gate_question.recorded_decisions(path, call, expected) if path else None
+            if answers is None:
+                if time.monotonic() > deadline:
+                    raise TeamError("the answer is not in the orchestrator's transcript")
+                time.sleep(0.2)
+        done = []
+        for block, q in zip(blocks, expected["questions"]):
+            picked, (yes, no) = answers.get(q["question"]), gate_question.choices(block)
+            if picked not in (yes, no):
+                done.append(f"{block['label']}: not decided" + (" (a note was added: settle it, then ask again)"
+                                                               if picked is None else ""))
+                continue
+            done.append(f"{block['label']}: " + apply_decision(space, block, picked == yes))
+        report = "[horchestra] decisions: " + "; ".join(done)
+    except (TeamError, gate_question.GateQuestionError, factory.FactoryError, friction.FrictionError) as exc:
+        report = f"[horchestra] nothing decided: {exc}. Run `horchestra-team retro ask` and ask again."
+    if orch.get("agent"):
+        prompt(orch["pane_id"], report)
+    print(report)
+
+
+def apply_decision(space, block, accept):
+    """Carry out one block's decision; the human's answer was checked before this runs."""
+    if block["key"] == "horchestra":
+        numbers = [int(n.lstrip("#")) for n in block["names"]]
+        changed = friction.decide(numbers, accept, own_version())
+        return ("sent on " if accept else "dropped ") + (", ".join(f"#{r['id']}" for r in changed) or "nothing")
+    if accept:
+        return accept_kind(factory.root(), block["key"])
+    return reject_kind(factory.root(), block["key"])
 
 
 def approve_answered(space, call):
@@ -4625,6 +4723,9 @@ def main(argv=None):
     retro_sub.add_parser("show", help="whether a retro is open or due, and which cycles wait")
     retro_sub.add_parser("start", help="open a retro over every closed cycle waiting for one")
     retro_sub.add_parser("sessions", help="every conversation of the retro's cycles and where it is")
+    retro_sub.add_parser("ask", help="the question with which the orchestrator asks the human to decide the proposals")
+    rdecide = retro_sub.add_parser("decide", help=argparse.SUPPRESS)
+    rdecide.add_argument("--answered", metavar="CALL", required=True)
     rclose = retro_sub.add_parser("close", help="close the retro (releases the transcript copies)")
     rclose.add_argument("--keep-transcripts", action="store_true", help="keep the copies, e.g. for a paper")
     retro_p.set_defaults(func=cmd_retro, keep_transcripts=False)

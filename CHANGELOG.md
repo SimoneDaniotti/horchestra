@@ -112,6 +112,11 @@
   block's files, `y y` accepts and `n n` rejects; nobody has to type
   `factory accept` any more. `factory accept|reject --kind roles|rules|other`
   do the same from a terminal, and keep CATALOG.md in step.
+- The same decisions can be answered in the Claude app: `retro ask` gives
+  the orchestrator one question per kind (Accept / Reject / Not yet, or Send
+  on / Drop for reports); the gate hook notices the answer and Horchestra
+  carries it out from the transcript's own record, only if nothing changed
+  since the question was written.
 - A report an agent makes with `horchestra-team friction` now waits for the
   human to send it on (`friction approve N` / `decline N`, or the map's
   Horchestra block) before it reaches whoever maintains Horchestra.

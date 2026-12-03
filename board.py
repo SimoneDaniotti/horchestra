@@ -192,7 +192,8 @@ def decisions(root):
                     names.append(name)
             out.append({"key": kind, "label": factory.kind_label(kind), "names": names,
                         "accept": ["factory", "accept", "--kind", kind],
-                        "reject": ["factory", "reject", "--kind", kind], "view": ["factory", paths[0]]})
+                        "reject": ["factory", "reject", "--kind", kind], "view": ["factory", paths[0]],
+                        "paths": paths})
     reports = friction.proposed(os.path.basename(root))
     if reports:
         numbers = [str(r["id"]) for r in reports]

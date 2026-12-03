@@ -64,6 +64,83 @@ def gate_text(tool_input):
     return None
 
 
+# A retro's decisions (the map's DECIDE blocks), asked the same way: one question per block.
+DECIDE_HEADER = "Retro"
+CHOICES = {"horchestra": ("Send on", "Drop")}  # other blocks: Accept / Reject
+ACCEPT, REJECT = "Accept", "Reject"
+DECISION_RE = re.compile(r"^(Accept the factory's|Send on to Horchestra) .*\[[0-9a-f]{8}\]\?$", re.S)
+
+
+def choices(block):
+    """(yes label, no label) for a decision block."""
+    return CHOICES.get(block["key"], (ACCEPT, REJECT))
+
+
+def block_fingerprint(block, read):
+    """Short hash of what a decision covers: its paths' contents (`read(path)`) or its reports."""
+    parts = [block["key"], block["names"], [(p, read(p)) for p in block.get("paths", [])]]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:8]
+
+
+def decision_question(block, read):
+    mark = block_fingerprint(block, read)
+    if block["key"] == "horchestra":
+        return f"Send on to Horchestra the reports {', '.join(block['names'])} [{mark}]?"
+    return f"Accept the factory's {block['label'].lower()}: {', '.join(block['names'])} [{mark}]?"
+
+
+def decisions_input(blocks, read):
+    """AskUserQuestion input with one question per block (at most four)."""
+    questions = []
+    for block in blocks[:4]:
+        yes, no = choices(block)
+        questions.append({"question": decision_question(block, read), "header": DECIDE_HEADER, "multiSelect": False,
+                          "options": [{"label": yes, "description": "Takes it as proposed."},
+                                      {"label": no, "description": "Sets it aside."},
+                                      {"label": NOT_YET, "description": "Decide later; say what should change."}]})
+    return {"questions": questions}
+
+
+def decision_texts(tool_input):
+    """The decision questions among a call's questions."""
+    return [q["question"] for q in (tool_input or {}).get("questions") or []
+            if isinstance(q, dict) and isinstance(q.get("question"), str) and DECISION_RE.match(q["question"])]
+
+
+def recorded_decisions(path, tool_use_id, expected):
+    """{question: answer} as the transcript records them; None while it doesn't yet.
+
+    Raises unless the call is exactly `expected` (what `retro ask` would give now).
+    """
+    found = _recorded(path, tool_use_id)
+    if found is None:
+        return None
+    given, result = found
+    if given != expected:
+        raise GateQuestionError("the decisions changed since the question was written, or it was not asked "
+                                "exactly as `retro ask` gives it")
+    answers, notes = result.get("answers") or {}, result.get("annotations") or {}
+    return {q["question"]: (None if (notes.get(q["question"]) or {}).get("notes") else answers.get(q["question"]))
+            for q in given["questions"]}
+
+
+def _recorded(path, tool_use_id):
+    """(tool input, result) of one AskUserQuestion call; None until both are in the transcript."""
+    given = result = None
+    try:
+        for entry, block in _blocks(path, tool_use_id):
+            if block.get("type") == "tool_use" and block.get("name") == TOOL:
+                given = block.get("input") or {}
+            elif block.get("type") == "tool_result":
+                result = entry.get("toolUseResult")
+                result = result if isinstance(result, dict) and not block.get("is_error") else {}
+    except OSError:
+        return None  # not written yet
+    if given is None or result is None:
+        return None
+    return given, result
+
+
 def _blocks(path, tool_use_id):
     """(transcript entry, block) for every block about one tool call."""
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -86,18 +163,10 @@ def recorded_answer(path, tool_use_id):
 
     Raises when the call is not the gate question as `cycle ask` gives it.
     """
-    given = result = None
-    try:
-        for entry, block in _blocks(path, tool_use_id):
-            if block.get("type") == "tool_use" and block.get("name") == TOOL:
-                given = block.get("input") or {}
-            elif block.get("type") == "tool_result":
-                result = entry.get("toolUseResult")
-                result = result if isinstance(result, dict) and not block.get("is_error") else {}
-    except OSError:
-        return None  # not written yet
-    if given is None or result is None:
+    found = _recorded(path, tool_use_id)
+    if found is None:
         return None
+    given, result = found
     text = gate_text(given)
     if text is None or given != tool_input(text):
         raise GateQuestionError("ask with exactly the input `cycle ask` gives, nothing added")

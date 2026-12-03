@@ -324,13 +324,19 @@ Work in four layers:
      proposals in the Factory section only, and tell the human once that
      `horchestra-team factory init` in a plain terminal creates it.
 
-   Then tell the human what each proposal is and why. They decide in the
-   agent map, one block per kind (Roles, Orchestrator rules, and Horchestra
-   for the reports in step 3): `m` selects the blocks, `f` opens a block's
-   files in the viewer, `y y` accepts it and `n n` rejects it. Never ask
-   them to type a command for this; the terminal (`factory accept --kind`,
-   `factory reject PATH`) is only their fallback. Note the outcome in the
-   Factory section. The retro cannot close while proposals are pending. Say "no factory
+   When steps 2 and 3 are done, the human decides each kind of proposal
+   (Roles, Orchestrator rules, and Horchestra for the reports of step 3).
+   Summarise in chat what each proposal is and why (they may be on the
+   phone, where the files do not open), run `horchestra-team retro ask`,
+   and call AskUserQuestion with exactly the input it prints: one question
+   per kind, which they answer in the terminal or the Claude app. Then end
+   your turn: Horchestra tells you what was decided. On "Not yet" or a
+   note, settle it, then run `retro ask` again for what still waits. They
+   can also decide in the agent map (`m`, then `y y` or `n n` on a block,
+   `f` for its files). Never ask them to type a command for this; the
+   terminal (`factory accept --kind`, `factory reject PATH`) is only their
+   fallback, and "accept" typed in chat does not count. Note the outcome in
+   the Factory section. The retro cannot close while proposals are pending. Say "no factory
    changes" only when no role was made here and no cause points at a role
    or at your own process.
 3. **Horchestra.** Look in the conversations for friction whose cause is
@@ -341,8 +347,8 @@ Work in four layers:
    than the one that fixed it. Report each on its own: `horchestra-team
    friction "what happened" --evidence "the command and the exact message"
    [--suggest "what would help"]`. Quote only what shows the problem, never
-   the project's data or results. Each report waits in the map's Horchestra
-   block until the human sends it on (`y y`) or drops it (`n n`). Note the
+   the project's data or results. Each report waits until the human sends
+   it on or drops it, in the same question as the factory's proposals. Note the
    numbers and the outcome in the Horchestra section. Do not edit
    Horchestra's files.
 
@@ -662,6 +668,7 @@ blocks are instructions only, and a changed profile needs fire + re-hire
   horchestra-team view [factory | ROLE | subtask N | PATH[:LINE]]
       Show the human diffs or a file in herdr-file-viewer.
   horchestra-team friction "what happened" --evidence "..." [--suggest "..."] | list [--all] | show N
+  horchestra-team retro ask   # the question with which the human decides the retro's proposals
       Report what did not work in Horchestra itself; at once when it blocks work, else in the retro.
   horchestra-team factory [show | catalog | add ROLE | upgrade ROLE]
       The factory; `hire ROLE --from-factory [FACTORY_ROLE]` staffs from it.
