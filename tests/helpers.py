@@ -7,3 +7,10 @@ if ROOT not in sys.path:
 
 # Never let a test start a real git fetch of the skills kit.
 os.environ.setdefault("HORCHESTRA_KIT_AUTO", "0")
+
+# The tests are the human at a terminal, whatever really started them (often
+# an agent); the tests of human.py set these themselves.
+import human  # noqa: E402
+
+human.process_table = lambda: {}
+human.at_terminal = lambda: True

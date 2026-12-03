@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The human's decisions (`cycle approve`, `factory init`, `accept` and
+  `reject`, `friction approve` and `decline`) share one check, in `human.py`.
+  It refuses a command that an agent started, whatever pane the command says
+  it runs in, and a caller with neither a known pane nor a terminal. An agent
+  with no role in the team can no longer run the orchestrator's cycle
+  commands. Each decision recorded as the human's is shown as a Herdr
+  notification.
 - An agent that is not running is started with its recorded conversation:
   `up` for an orchestrator that quit, `sync` for a member. Before, both started
   a new conversation and team.toml lost the old one. When `respawn` cannot

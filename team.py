@@ -36,6 +36,7 @@ import friction  # noqa: E402
 import retros  # noqa: E402
 import factory  # noqa: E402
 import gate_question  # noqa: E402
+import human  # noqa: E402
 import kit  # noqa: E402
 import outbox  # noqa: E402
 import roles  # noqa: E402
@@ -2985,8 +2986,13 @@ def cycle_lines(space):
 
 def refuse_members(space, me, what):
     role = caller_role(space, me)
-    if role and role != ORCHESTRATOR:
+    if role == ORCHESTRATOR:
+        return
+    if role:
         raise TeamError(f"{what} is for the orchestrator or the human, not a member")
+    if not human.is_human(me.get("pane_id")):  # an agent with no role here, or one that hides its own
+        raise TeamError(f"{what} is for the orchestrator or the human (`horchestra-team status` shows "
+                        "who you are in this team)")
 
 
 def tell_orchestrator(space, me, text):
@@ -3285,8 +3291,8 @@ def factory_problems():
     return []
 
 
-def human_only(me, what):
-    if me.get("agent"):
+def human_only(what):
+    if not human.is_human(caller_pane()):
         raise TeamError(f"only the human {what}; run it in a plain terminal, not inside an agent")
 
 
@@ -3294,6 +3300,15 @@ def own_version():
     """The commit this Horchestra runs at, marked when its files were edited since."""
     out = worktree.git(PLUGIN_ROOT, "describe", "--always", "--dirty", check=False).stdout.strip()
     return out or "unknown"
+
+
+def decide_friction(numbers, approve):
+    """Send proposed friction reports on to Horchestra, or drop them; returns the ones changed."""
+    changed = friction.decide(numbers, approve, own_version())
+    if changed:
+        show_decision(f"friction reports {'sent on to Horchestra' if approve else 'dropped'}: "
+                      + ", ".join(f"#{r['id']}" for r in changed))
+    return changed
 
 
 def cmd_friction(args):
@@ -3309,10 +3324,10 @@ def cmd_friction(args):
         print(friction.text(friction.load(friction_number(words))))
         return
     if action in ("approve", "decline"):
-        human_only({"agent": _caller_is_agent()}, f"{action}s friction reports")
+        human_only(f"{action}s friction reports")
         if not words or not all(w.lstrip("#").isdigit() for w in words):
             raise TeamError(f"friction {action} N [N ...]: the numbers of the reports waiting for you")
-        changed = friction.decide([int(w.lstrip("#")) for w in words], action == "approve", own_version())
+        changed = decide_friction([int(w.lstrip("#")) for w in words], action == "approve")
         done = "sent on to Horchestra" if action == "approve" else "dropped"
         print(f"{done}: " + (", ".join(f"#{r['id']}" for r in changed) if changed else "nothing (already decided)"))
         return
@@ -3346,6 +3361,10 @@ def friction_number(words):
 def cmd_factory(args):
     action = args.action or "show"
     path = factory.root()
+    decision = {"init": "creates the factory", "accept": "accepts factory proposals",
+                "reject": "rejects factory proposals"}.get(action)
+    if decision:
+        human_only(decision)
     if action != "init" and not factory.exists(path):
         raise TeamError(f"no factory at {path}: the human creates it with `horchestra-team factory init "
                         "[--from <team.toml>]` in a plain terminal")
@@ -3366,7 +3385,6 @@ def factory_show(_args, path):
 
 
 def factory_init(args, path):
-    human_only({"agent": _caller_is_agent()}, "creates the factory")
     notes = factory.init(path, fetch=not args.no_fetch)
     imported = []
     if args.from_team:
@@ -3415,7 +3433,6 @@ def factory_add(args, path):
 
 
 def factory_accept(args, path):
-    human_only({"agent": _caller_is_agent()}, "accepts factory proposals")
     message = " ".join(args.message or [])
     if args.kind:
         print(accept_kind(path, args.kind, message))
@@ -3449,6 +3466,7 @@ def commit_proposals(path, message, paths):
         message = "♻️ refactor: " + message
     factory.commit(path, message, files=paths)
     settle_catalog(path)
+    show_decision(f"factory proposals accepted: {message}")
     return f"accepted: {message}"
 
 
@@ -3463,7 +3481,6 @@ def reject_kind(path, kind):
 
 
 def factory_reject(args, path):
-    human_only({"agent": _caller_is_agent()}, "rejects factory proposals")
     if not factory.dirty(path):
         print("nothing to reject")
         return
@@ -3543,14 +3560,6 @@ def factory_upgrade(args, path):
         print(f"note: {note}")
     how = f"`horchestra-team respawn {entry['role']}`" if kind == "claude" else f"firing and re-hiring {entry['role']}"
     print(f"{entry['role']} now uses {name}@{ver}; {how} applies it")
-
-
-def _caller_is_agent():
-    pane = os.environ.get("HERDR_PANE_ID")
-    if not pane:
-        return False
-    info = hc.call_quiet("pane", "get", pane) or {}
-    return bool((info.get("pane") or {}).get("agent"))
 
 
 def auto_advance(space, me, state):
@@ -3891,12 +3900,19 @@ def approve_gate(space, me, state, route):
             cycles.log(st, f"amendment A{pending['n']} approved via {route}")
         cycle_edit(space, ok_amend)
         print(f"amendment A{pending['n']} approved; change the subtasks with --amendment {pending['n']}")
+        show_decision(f"{os.path.basename(space.root)}, cycle {state['id']:03d}: amendment A{pending['n']} approved via {route}")
         tell_orchestrator(space, me, f"[horchestra] the human approved amendment A{pending['n']} of cycle "
                                      f"{state['id']:03d}; change the subtasks with --amendment {pending['n']}.")
         return
     gate = check_gate(space, state)
     cycle_transition(space, me, state, route=route)
     print(f"approved {gate}")
+    show_decision(f"{os.path.basename(space.root)}, cycle {state['id']:03d}: {state['phase']} approved via {route}")
+
+
+def show_decision(what):
+    """Show a decision recorded as the human's, so that one they did not make is seen."""
+    hc.call_quiet("notification", "show", "Horchestra", "--body", what[:300])
 
 
 def check_gate(space, state):
@@ -4028,8 +4044,7 @@ def decide_answered(space, call):
 def apply_decision(space, block, accept):
     """Carry out one block's decision; the human's answer was checked before this runs."""
     if block["key"] == "horchestra":
-        numbers = [int(n.lstrip("#")) for n in block["names"]]
-        changed = friction.decide(numbers, accept, own_version())
+        changed = decide_friction([int(n.lstrip("#")) for n in block["names"]], accept)
         return ("sent on " if accept else "dropped ") + (", ".join(f"#{r['id']}" for r in changed) or "nothing")
     if accept:
         return accept_kind(factory.root(), block["key"])
@@ -4070,7 +4085,7 @@ def cmd_cycle(args):
     if getattr(args, "via_question", False):
         return gate_hook(sys.stdin, args)
     if getattr(args, "via_key", False) and os.environ.get("HERDR_PLUGIN_ID"):
-        # Herdr's approve key has no terminal: report as a notification.
+        # Herdr's approve key has no terminal: report a refusal as a notification.
         import contextlib
         import io
         out = io.StringIO()
@@ -4080,9 +4095,7 @@ def cmd_cycle(args):
         except TeamError as exc:
             hc.call_quiet("notification", "show", "Horchestra: not approved", "--body", str(exc)[:300])
             raise
-        lines = out.getvalue().strip().splitlines()
-        hc.call_quiet("notification", "show", "Horchestra", "--body", (lines[-1] if lines else "approved")[:300])
-        print(out.getvalue(), end="")
+        print(out.getvalue(), end="")  # the approval itself is shown by approve_gate
         return
     _cycle(args)
 
@@ -4165,7 +4178,7 @@ def _cycle(args):
         via_key = getattr(args, "via_key", False)
         if via_key and not os.environ.get("HERDR_PLUGIN_ID"):
             raise TeamError("--via-key is for Herdr's approve key, not for typing")
-        if me.get("agent") and not via_key:
+        if not human.is_human(me.get("pane_id"), by_key=via_key):
             raise TeamError("only the human approves: " + APPROVE_HOW)
         if via_key:
             os.environ["HORCHESTRA_APPROVE_ROUTE"] = "key"

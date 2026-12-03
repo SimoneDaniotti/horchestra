@@ -73,6 +73,8 @@ class DecideTest(FactoryCase):
         self.assertNotIn("CATALOG.md", factory.dirty(self.factory))
         self.ok("factory", "accept", "--kind", "rules", pane=self.human)
         self.assertEqual(factory.dirty(self.factory), "")
+        shown = [" ".join(c) for c in self.herdr.calls_of("notification", "show")]
+        self.assertTrue(any("factory proposals accepted" in n and "rules" in n for n in shown), shown)
         self.assertNotIn("bench", open(os.path.join(self.factory, "CATALOG.md")).read())
 
     def test_an_agent_decides_nothing(self):

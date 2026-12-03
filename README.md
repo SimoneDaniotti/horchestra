@@ -567,10 +567,16 @@ carries a fingerprint of the plan, so an answer counts only if nothing changed
 since it was written. An orchestrator started before this existed needs a
 respawn first (`horchestra-team respawn orchestrator`).
 
-`cycle approve` refuses when run inside an agent, so you run it in a plain
-terminal; "approved" typed in chat does not count. The approval is logged in
-plan.md with how it was given. This makes it hard for an agent to approve
-for you, but it doesn't make it impossible. `cycles = false` in team.toml
+`cycle approve` refuses when an agent runs it, so you run it in a plain
+terminal; "approved" typed in chat does not count. The same holds for the
+other decisions that are yours: `factory init`, `factory accept` and `reject`,
+and `friction approve` and `decline`. Horchestra looks at what started the
+command, not only at the pane it says it runs in, so a command an agent
+starts is refused whatever its environment says. The approval is logged in
+plan.md with how it was given, and each decision recorded as yours is shown
+as a Herdr notification, so you see one you did not make. This makes it hard
+for an agent to decide for you, but it doesn't make it impossible: an agent
+with a shell can still change the files behind these commands. `cycles = false` in team.toml
 turns cycles off.
 
 Everyone commits through one commit skill: by default `commit_custom`, when
