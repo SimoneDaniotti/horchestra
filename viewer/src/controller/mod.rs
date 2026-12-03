@@ -2304,13 +2304,11 @@ impl Controller {
             _ => None,
         };
         self.wrap_override
-            .unwrap_or(mode == Some(ViewMode::RenderedMarkdown))
+            .unwrap_or(mode.is_some_and(wraps_by_default))
     }
 
     fn preview_presentation(&self, mode: ViewMode) -> PreviewPresentation {
-        let wrap = self
-            .wrap_override
-            .unwrap_or(mode == ViewMode::RenderedMarkdown);
+        let wrap = self.wrap_override.unwrap_or(wraps_by_default(mode));
         let pad_left = matches!(
             mode,
             ViewMode::RenderedMarkdown | ViewMode::Diff | ViewMode::FullDiff
@@ -4088,6 +4086,28 @@ fn is_markdown(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
         .unwrap_or(false)
+}
+
+/// Views whose long lines wrap until `w` says otherwise: rendered markdown, and diffs, whose
+/// changed lines are mostly prose and are read rather than column-aligned (Horchestra change).
+fn wraps_by_default(mode: ViewMode) -> bool {
+    matches!(
+        mode,
+        ViewMode::RenderedMarkdown | ViewMode::Diff | ViewMode::FullDiff
+    )
+}
+
+#[cfg(test)]
+mod wrap_default_tests {
+    use super::*;
+
+    #[test]
+    fn diffs_and_rendered_markdown_wrap_by_default_and_code_does_not() {
+        assert!(wraps_by_default(ViewMode::RenderedMarkdown));
+        assert!(wraps_by_default(ViewMode::Diff));
+        assert!(wraps_by_default(ViewMode::FullDiff));
+        assert!(!wraps_by_default(ViewMode::SyntaxContent));
+    }
 }
 
 #[cfg(test)]

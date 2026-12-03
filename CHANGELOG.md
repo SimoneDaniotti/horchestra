@@ -93,6 +93,8 @@
   human has not accepted yet: its recorded version would name a commit that
   does not hold what was copied. Pending changes elsewhere in the factory
   do not block it.
+- The file viewer wraps long lines in diffs, as it does in rendered
+  Markdown, instead of cutting them at the pane's edge; `w` unwraps them.
 - `horchestra-team friction` records what did not work in Horchestra itself, from
   any project, in a private folder; the retro has a layer for it.
 - team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own

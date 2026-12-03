@@ -60,9 +60,9 @@ handled inside line-select mode, the annotation editor/overview, and other modal
 and not remappable; remapping global `a` or `A` does not change a modal's local controls.
 
 `Tab` to the content pane, then the arrow keys (or `h`/`j`/`k`/`l`) scroll it in all four
-directions; `Tab` back to the tree to move between files. Long lines wrap in prose (markdown /
-plain text); diffs and code keep their original lines so columns stay aligned. Scroll
-sideways with `←`/`→`, or press `w` to wrap them instead. Rendered markdown fits the pane by
+directions; `Tab` back to the tree to move between files. Long lines wrap in rendered markdown
+and in diffs; code keeps its original lines so columns stay aligned. Scroll sideways with
+`←`/`→`, or press `w` to switch wrapping the other way. Rendered markdown fits the pane by
 default (wide tables sized to fit, over-long cells shown as `…`); press `w` for a wide view that
 renders tables at full width and scrolls sideways so you can read every cell. The layout reflows
 automatically when the pane is resized.

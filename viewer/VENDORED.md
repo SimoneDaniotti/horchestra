@@ -26,6 +26,9 @@ from upstream knows what to keep.
 3. `HERDR_FILE_VIEWER_HEADING` opens a Markdown file rendered, at a heading (`src/open_target.rs`, `src/app.rs`,
    `apply_open_heading` in `src/controller/mod.rs`).
 
+4. Diffs wrap long lines by default, like rendered markdown; `w` unwraps them (`wraps_by_default`
+   in `src/controller/mod.rs`, `docs/keys.md`).
+
 ## Taking a newer upstream version
 
     git clone https://github.com/smarzban/herdr-file-viewer /tmp/hfv
