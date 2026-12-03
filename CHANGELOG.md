@@ -88,7 +88,9 @@
 - Folder questions a new agent asks about what Horchestra made are answered
   yes by Horchestra, before the first brief goes in: Claude's about the
   skills-kit folder, Antigravity's about the member worktree it starts in.
-  A question about any other folder is still left to the human.
+  A question about any other folder is still left to the human. Every start
+  waits for it, restarts too, also when Claude asks after Herdr already
+  reported the agent ready.
 - `hire --from-factory` refuses a role whose files or skills have changes the
   human has not accepted yet: its recorded version would name a commit that
   does not hold what was copied. Pending changes elsewhere in the factory

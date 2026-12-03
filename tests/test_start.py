@@ -81,6 +81,16 @@ class RespawnTest(JourneyCase):
         self.assertIn("respawning in the background", out)
         self.assertEqual(popen.call_args.args[0][-2:], ["respawn", "orchestrator"])
 
+    def test_a_folder_question_shown_after_the_start_is_answered(self):
+        # Herdr reported the agent ready before Claude asked about the kit folder.
+        fe = self.pane_of("fe")["pane_id"]
+        self.herdr.screen_on_start = ADD_DIR_SCREEN.format(folder=os.path.join(self.state, "kit", "member"))
+        self.herdr.sent_keys.clear()
+        self.ok("respawn", "fe")
+        fe = self.pane_of("fe")["pane_id"]
+        self.assertEqual([k for p, k in self.herdr.sent_keys if p == fe][-2:], [["down"], ["enter"]])
+        self.assertEqual(self.herdr.panes[fe]["screen"], "")
+
     def test_a_working_member_is_not_restarted_without_force(self):
         self.herdr.set_status(self.pane_of("fe")["pane_id"], "working")
         code, _, err = self.run_team("respawn", "fe")

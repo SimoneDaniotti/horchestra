@@ -143,6 +143,7 @@ class FakeHerdr:
         self.tab_renames = []  # (tab_id, label)
         self.notifications = []  # {"title", "body", "sound"}
         self.sent_keys = []  # (pane_id, [keys])
+        self.screen_on_start = None  # what a started agent shows first, e.g. a folder question
         self.injected = []  # [(argv prefix tuple, code, message)] consumed in order
         # Panes whose agent name outlives the agent (seen in Herdr 0.9.3 right
         # after a restart): the name stays bound until the pane closes.
@@ -708,6 +709,8 @@ class FakeHerdr:
                             "agent start timeout must be greater than 3000ms and at most 300000ms")
         session = self._resumed_session(kind, a.rest) or self._new_session()
         pane.update(agent=kind, agent_status="idle", name=name, process=kind, session=session, stale_name=None)
+        if self.screen_on_start is not None:
+            pane["screen"] = self.screen_on_start  # shown after Herdr already reported the agent ready
         self._save_transcript(pane)
         self.launches.append({"pane_id": pane["pane_id"], "name": name, "kind": kind,
                               "args": list(a.rest), "session": session, "plain_resume": False})

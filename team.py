@@ -448,7 +448,11 @@ def start_agent(name, kind, pane_id, args):
     last = None
     for attempt in range(5):
         try:
-            return hc.call(*argv, timeout=START_TIMEOUT_MS / 1000 + 10)
+            started = hc.call(*argv, timeout=START_TIMEOUT_MS / 1000 + 10)
+            # Herdr can report an agent ready while it still draws or is about to
+            # ask about a folder; this answers Horchestra's own folders meanwhile.
+            wait_until_drawn(pane_id)
+            return started
         except hc.HerdrError as exc:
             last = exc
             if exc.code == "agent_not_ready":
@@ -1013,10 +1017,9 @@ def spawn_member(space, team, member, task=None):
     else:
         # Other agents get the same instructions in their first message.
         brief = roles.agent_body(profile, team_context(space, role)) + "\n" + member_brief(member, task)
+    # start_agent waits until the screen settles: text sent while the agent
+    # still draws or shows a startup question is lost, or typed and never submitted.
     start_agent(space.agent_name(role), kind, pane_id, args)
-    # Herdr can report an agent ready while it still draws or just left a
-    # startup question; text sent then is lost, or typed and never submitted.
-    wait_until_drawn(pane_id)
     delivered = deliver(pane_id, brief)
     if delivered == "queued":
         print(f"note: {role}'s first task goes in by itself once the draft or dialog in pane {pane_id} is gone")
