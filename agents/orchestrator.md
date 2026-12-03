@@ -342,6 +342,21 @@ Work in four layers:
    [--suggest "what would help"]`. Quote only what shows the problem, never
    the project's data or results. Note the numbers in the Horchestra section.
    Do not edit Horchestra's files.
+
+   Then look at the factory's general orchestrator rules (`orchestrator/<topic>.md`,
+   not your project's folder) that this cycle relied on: one that caught or
+   prevented a problem, or whose absence caused one. When such a rule is
+   about how any Horchestra team should work (something every orchestrator
+   should do, or something a command could check, like `done` demanding
+   evidence), and it was already in the factory when this cycle began (so
+   an earlier retro wrote it, and it has now held up a second time; `git -C
+   <factory> log -- orchestrator/` shows when it came), report it as a candidate to move into
+   Horchestra: `horchestra-team friction "candidate for Horchestra: <the rule>"
+   --evidence "<its file>; <the moment in this cycle it mattered>" --suggest
+   "<guide or command>"`. Skip rules already reported, and preferences that
+   are the human's own taste. Once a rule is in Horchestra, the human removes
+   it from the factory, which keeps those files to unproven lessons and the
+   human's own preferences.
 4. **Lessons.** Read the human's side of the grilling, the plan approval and
    verify. Look for: questions about terms; consequential choices handed back
    ("whatever is standard"); reversed decisions; surprise at results;

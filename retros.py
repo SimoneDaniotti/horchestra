@@ -29,7 +29,8 @@ HINTS = {
     "project": "Per cycle: what went wrong per subtask, its one cause, and the fix in this project.",
     "factory": "The factory proposals made (roles to add, role edits, orchestrator rules) and what the "
                "human accepted or rejected.",
-    "horchestra": "Friction in Horchestra itself: the numbers of the reports made (`horchestra-team friction`), or none.",
+    "horchestra": "Friction in Horchestra itself, and factory rules for orchestrators proposed to move into "
+                  "Horchestra: the numbers of the reports made (`horchestra-team friction`), or none.",
     "lessons": "Where the human seemed unsure: the topics offered as a lesson or a walk, which they "
                "chose, and where each one is.",
 }

@@ -100,6 +100,10 @@
   folder). The guide states the factory's goal: general roles and skills,
   made the project's own in ROLE.local.md; `factory add` says to rewrite
   the copy it makes until it would hold in any project.
+- The retro proposes moving into Horchestra the factory's orchestrator rules
+  that held up a second time and fit any team, as friction reports marked
+  "candidate for Horchestra", so the factory keeps only unproven lessons and
+  the human's own preferences.
 - `horchestra-team friction` records what did not work in Horchestra itself, from
   any project, in a private folder; the retro has a layer for it.
 - team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own
