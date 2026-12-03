@@ -89,6 +89,10 @@
   yes by Horchestra, before the first brief goes in: Claude's about the
   skills-kit folder, Antigravity's about the member worktree it starts in.
   A question about any other folder is still left to the human.
+- `hire --from-factory` refuses a role whose files or skills have changes the
+  human has not accepted yet: its recorded version would name a commit that
+  does not hold what was copied. Pending changes elsewhere in the factory
+  do not block it.
 - `horchestra-team friction` records what did not work in Horchestra itself, from
   any project, in a private folder; the retro has a layer for it.
 - team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own

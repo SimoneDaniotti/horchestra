@@ -84,12 +84,14 @@ class FactoryModuleTest(unittest.TestCase):
         write(os.path.join(self.path, "roles", "econ", "CLAUDE.md"), "general")
         dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
         own = os.path.join(dest, ".claude", "skills")
+        factory.commit(self.path, "accepted")
         factory.install_role(self.path, "econ", dest)
         skill(own, "project-only")
         skill(own, "ours", "the project's version")
         skill(shared, "deck-check", "v2")
         seed_role(self.path, skills=["deck-check", "ours"])
         os.remove(os.path.join(self.path, "roles", "econ", "CLAUDE.md"))
+        factory.commit(self.path, "accepted")
         _, _, notes = factory.install_role(self.path, "econ", dest)
         self.assertEqual(factory.skill_names(dest), ["deck-check", "ours", "project-only"])  # stats left the card
         with open(os.path.join(own, "deck-check", "SKILL.md")) as fh:
@@ -98,6 +100,7 @@ class FactoryModuleTest(unittest.TestCase):
             self.assertEqual(fh.read(), "the project's version")
         self.assertIn("kept the project's own ours", notes)
         self.assertFalse(os.path.exists(os.path.join(dest, "CLAUDE.md")))
+        factory.commit(self.path, "accepted")
         factory.install_role(self.path, "econ", dest)  # and again: the project's skills still stay
         self.assertEqual(factory.skill_names(dest), ["deck-check", "ours", "project-only"])
 
@@ -106,6 +109,7 @@ class FactoryModuleTest(unittest.TestCase):
         seed_role(self.path, skills=["stats"])
         write(os.path.join(self.path, "roles", "econ", "CLAUDE.md"), "v1")
         dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
+        factory.commit(self.path, "accepted")
         factory.install_role(self.path, "econ", dest)
         edited = [os.path.join(dest, "CLAUDE.md"), os.path.join(dest, ".claude", "skills", "stats", "SKILL.md")]
         for file in edited:
@@ -113,12 +117,14 @@ class FactoryModuleTest(unittest.TestCase):
         write(os.path.join(self.path, "skills", "stats", "SKILL.md"), "v2")
         os.remove(os.path.join(self.path, "roles", "econ", "CLAUDE.md"))
         for _ in range(2):
+            factory.commit(self.path, "accepted")
             _, _, notes = factory.install_role(self.path, "econ", dest)
             for file in edited:
                 with open(file) as fh:
                     self.assertEqual(fh.read(), "edited here")
         write(os.path.join(dest, "ROLE.md"), "my own prompt")
         with self.assertRaisesRegex(factory.FactoryError, "ROLE.local.md"):
+            factory.commit(self.path, "accepted")
             factory.install_role(self.path, "econ", dest)
 
     def test_undo_survives_read_only_files_and_refuses_links(self):
@@ -142,12 +148,14 @@ class FactoryModuleTest(unittest.TestCase):
         write(os.path.join(self.path, "skills", "stats", "SKILL.md"), "v1")
         seed_role(self.path, skills=["stats"])
         dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
+        factory.commit(self.path, "accepted")
         factory.install_role(self.path, "econ", dest)
         skill = os.path.join(dest, ".claude", "skills", "stats")
         os.symlink(self.tmp, os.path.join(skill, "data"))
         os.symlink("/nowhere", os.path.join(skill, "broken"))
         os.symlink("/nowhere", os.path.join(dest, "CLAUDE.md"))
         write(os.path.join(self.path, "roles", "econ", "CLAUDE.md"), "general")
+        factory.commit(self.path, "accepted")
         _, _, notes = factory.install_role(self.path, "econ", dest)
         self.assertTrue(os.path.islink(os.path.join(skill, "data")))
         self.assertTrue(os.path.islink(os.path.join(dest, "CLAUDE.md")))
@@ -191,6 +199,7 @@ class FactoryModuleTest(unittest.TestCase):
         dest = os.path.join(self.tmp, "proj", ".orchestra", "roles", "econ")
         write(os.path.join(dest, "CLAUDE.md"), "project")
         write(os.path.join(self.path, "roles", "econ", "CLAUDE.md"), "general")
+        factory.commit(self.path, "accepted")
         factory.install_role(self.path, "econ", dest)
         with open(os.path.join(dest, "CLAUDE.md")) as fh:
             self.assertEqual(fh.read(), "project")
@@ -458,21 +467,30 @@ class FactoryJourneyTest(JourneyCase):
 
     def test_the_index_shows_which_project_uses_which_role(self):
         # A retro proposal is pending: Horchestra's bookkeeping must not commit it.
-        with open(os.path.join(self.factory, "roles", "econ", "ROLE.md"), "a") as fh:
-            fh.write("\npending proposal\n")
+        write(os.path.join(self.factory, "orchestrator", "pending.md"), "pending proposal\n")
         self.hire("analyst", "first task", "--from-factory", "econ")
         index = factory.read_index(self.factory, "proj")
         self.assertTrue(index["analyst"].startswith("econ@"))
         self.assertEqual(factory.users(self.factory, "econ")[0][:2], ("proj", "analyst"))
         with open(os.path.join(self.factory, "CATALOG.md")) as fh:
             self.assertIn("Used by: proj (as analyst) @", fh.read())
-        self.assertIn("roles/econ/ROLE.md", factory.dirty(self.factory))  # still uncommitted
+        self.assertIn("orchestrator/pending.md", factory.dirty(self.factory))  # still uncommitted
         log = subprocess.run(["git", "-C", self.factory, "log", "--format=%s"], capture_output=True, text=True).stdout
         self.assertIn("proj uses econ@", log)
         self.ok("factory", "reject", pane=self.human)
         self.ok("fire", "analyst")
         self.assertEqual(factory.read_index(self.factory, "proj"), {})
         self.assertIn("used by: no project yet", self.ok("factory"))
+
+    def test_a_role_with_unaccepted_changes_is_not_hired(self):
+        # Its version would name a commit that does not hold what gets copied.
+        for change in ("ROLE.md", os.path.join(".claude", "skills", "new", "SKILL.md")):
+            with self.subTest(change=change):
+                write(os.path.join(self.factory, "roles", "econ", change), "not accepted yet")
+                self.assertIn("factory accept", self.refused("hire", "econ", "--from-factory", "--task", "t"))
+                self.assertNotIn("econ", [m["role"] for m in self.team_data()["member"]])
+                self.ok("factory", "reject", pane=self.human)
+        self.hire("econ", "t", "--from-factory")
 
     def test_reject_one_file_keeps_the_others_and_notes_reach_orchestrators(self):
         with open(os.path.join(self.factory, "roles", "econ", "ROLE.md"), "a") as fh:

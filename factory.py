@@ -323,6 +323,13 @@ def install_role(path, name, dest):
             notes.append(f"the factory has no skills/{skill}; {name} starts without it")
     for skill in skill_names(role):
         sources[os.path.join(".claude", "skills", skill)] = os.path.join(role, ".claude", "skills", skill)
+    unaccepted = git(path, "status", "--porcelain", "--untracked-files=all", "--",
+                     *(os.path.relpath(src, path) for src in sources.values()), check=False).stdout.strip()
+    if unaccepted:
+        # The version would name a commit that does not hold what gets copied.
+        raise FactoryError(f"the factory's {name} has changes the human has not accepted yet; ask them to run "
+                           "`horchestra-team factory accept \"<why>\"` (or `factory reject`) in a plain "
+                           "terminal, then hire again")
     brought = before.get("files", {})
     if before and digest(os.path.join(dest, "ROLE.md")) not in (None, brought.get("ROLE.md")):
         raise FactoryError(f"{os.path.join(dest, 'ROLE.md')} was edited in this project: move the changes to "
