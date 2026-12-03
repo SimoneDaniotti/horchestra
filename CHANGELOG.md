@@ -106,6 +106,15 @@
   that held up a second time and fit any team, as friction reports marked
   "candidate for Horchestra", so the factory keeps only unproven lessons and
   the human's own preferences.
+- The agent map has a DECIDE section for what waits on the human after a
+  retro, one block per kind: the factory's Roles, its Orchestrator rules,
+  and Horchestra (the reports agents made). `m` selects it, `f` opens a
+  block's files, `y y` accepts and `n n` rejects; nobody has to type
+  `factory accept` any more. `factory accept|reject --kind roles|rules|other`
+  do the same from a terminal, and keep CATALOG.md in step.
+- A report an agent makes with `horchestra-team friction` now waits for the
+  human to send it on (`friction approve N` / `decline N`, or the map's
+  Horchestra block) before it reaches whoever maintains Horchestra.
 - `horchestra-team friction` records what did not work in Horchestra itself, from
   any project, in a private folder; the retro has a layer for it.
 - team.py is smaller: `teamfile.py`, `guides.py` and `screen.py` are their own

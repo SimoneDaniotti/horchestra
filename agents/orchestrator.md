@@ -324,12 +324,13 @@ Work in four layers:
      proposals in the Factory section only, and tell the human once that
      `horchestra-team factory init` in a plain terminal creates it.
 
-   Then tell the human what each proposal is and why, and open
-   `horchestra-team view factory` so they see the diff. They run
-   `horchestra-team factory accept "<message>"` (all), `factory reject`
-   (all), or `factory reject PATH` (one file or folder, keeping the rest).
-   Note the outcome in the Factory section. The retro cannot close while
-   proposals are pending. Say "no factory
+   Then tell the human what each proposal is and why. They decide in the
+   agent map, one block per kind (Roles, Orchestrator rules, and Horchestra
+   for the reports in step 3): `m` selects the blocks, `f` opens a block's
+   files in the viewer, `y y` accepts it and `n n` rejects it. Never ask
+   them to type a command for this; the terminal (`factory accept --kind`,
+   `factory reject PATH`) is only their fallback. Note the outcome in the
+   Factory section. The retro cannot close while proposals are pending. Say "no factory
    changes" only when no role was made here and no cause points at a role
    or at your own process.
 3. **Horchestra.** Look in the conversations for friction whose cause is
@@ -340,8 +341,10 @@ Work in four layers:
    than the one that fixed it. Report each on its own: `horchestra-team
    friction "what happened" --evidence "the command and the exact message"
    [--suggest "what would help"]`. Quote only what shows the problem, never
-   the project's data or results. Note the numbers in the Horchestra section.
-   Do not edit Horchestra's files.
+   the project's data or results. Each report waits in the map's Horchestra
+   block until the human sends it on (`y y`) or drops it (`n n`). Note the
+   numbers and the outcome in the Horchestra section. Do not edit
+   Horchestra's files.
 
    Then look at the factory's general orchestrator rules (`orchestrator/<topic>.md`,
    not your project's folder) that this cycle relied on: one that caught or

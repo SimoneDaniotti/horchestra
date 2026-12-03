@@ -2499,14 +2499,36 @@ def cmd_answer(args):
 VIEWER_PLUGIN = "horchestra"  # the viewer is part of Horchestra (viewer/)
 
 
+def proposed_reports_folder(space):
+    """This team's proposed friction reports as Markdown pages, for the viewer (rewritten each time)."""
+    folder = os.path.join(friction.folder(), "proposed", os.path.basename(space.root))
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    for name in os.listdir(folder):
+        os.remove(os.path.join(folder, name))
+    for report in friction.proposed(os.path.basename(space.root)):
+        with open(os.path.join(folder, f"{report['id']:03d}.md"), "w") as fh:
+            fh.write(f"# Report #{report['id']}\n\n{report['what']}\n\n**Reported by** {report['role']}, "
+                     f"{report['reported']} (Horchestra {report['version']})\n\n## Evidence\n\n```\n"
+                     f"{report['evidence']}\n```\n" + (f"\n## Suggestion\n\n{report['suggest']}\n"
+                                                      if report.get("suggest") else ""))
+    return folder
+
+
 def view_target(space, words):
     """(root, file[:line] or None, label) for `horchestra-team view <words>`."""
     if not words:
         return space.root, None, "the project"
-    if words == ["factory"]:
+    if words[0] == "factory" and len(words) <= 2:
         if not factory.exists():
             raise TeamError(f"no factory at {factory.root()}")
-        return factory.root(), None, f"the factory ({factory.root()})"
+        target = words[1] if len(words) == 2 else None
+        if target and (target.startswith("..") or os.path.isabs(target)):
+            raise TeamError("view factory takes a path inside the factory")
+        return factory.root(), target, f"the factory ({factory.root()})"
+    if words == ["friction"]:
+        folder = proposed_reports_folder(space)
+        first = sorted(os.listdir(folder))
+        return folder, first[0] if first else None, "the reports waiting for you to send on to Horchestra"
     if words[0] == "subtask" and len(words) == 2 and words[1].isdigit():
         state = active_cycle(space) or cycles.latest(space.root)
         if state is None:
@@ -3191,8 +3213,8 @@ def factory_problems():
     if not factory.exists():
         return []
     if factory.dirty():
-        return [f"the factory ({factory.root()}) has uncommitted proposals: the human runs "
-                "`horchestra-team factory accept \"<message>\"` or `factory reject`"]
+        return [f"the factory ({factory.root()}) has proposals waiting: the human accepts or rejects each kind "
+                "in the agent map (`m`, then `y y` or `n n`)"]
     return []
 
 
@@ -3210,13 +3232,22 @@ def own_version():
 def cmd_friction(args):
     """Report, list or close what did not work in Horchestra itself."""
     words = args.what[1:]
-    action = args.what[0] if args.evidence is None and args.what[0] in ("list", "show", "close") else "report"
+    action = args.what[0] if args.evidence is None and args.what[0] in ("list", "show", "close", "approve",
+                                                                         "decline") else "report"
     if action == "list":
         found = friction.reports(only_open=not args.all)
         print("\n".join(map(friction.line, found)) if found else "no friction reports")
         return
     if action == "show":
         print(friction.text(friction.load(friction_number(words))))
+        return
+    if action in ("approve", "decline"):
+        human_only({"agent": _caller_is_agent()}, f"{action}s friction reports")
+        if not words or not all(w.lstrip("#").isdigit() for w in words):
+            raise TeamError(f"friction {action} N [N ...]: the numbers of the reports waiting for you")
+        changed = friction.decide([int(w.lstrip("#")) for w in words], action == "approve", own_version())
+        done = "sent on to Horchestra" if action == "approve" else "dropped"
+        print(f"{done}: " + (", ".join(f"#{r['id']}" for r in changed) if changed else "nothing (already decided)"))
         return
     pane_id = caller_pane()
     pane = (hc.call_quiet("pane", "get", pane_id) or {}).get("pane") or {} if pane_id else {}
@@ -3232,8 +3263,11 @@ def cmd_friction(args):
     path = args.file or find_team_file(pane.get("foreground_cwd") or os.getcwd())
     project = os.path.basename(os.path.dirname(os.path.abspath(path))) if path else os.path.basename(os.getcwd())
     report = friction.add(" ".join(args.what), args.evidence or "", project, role or "human", own_version(),
-                          args.suggest or "")
-    print(f"friction report #{report['id']} recorded; the human has it looked at from the Horchestra folder")
+                          args.suggest or "", proposed=bool(role))
+    if report["proposed"]:
+        print(f"friction report #{report['id']} proposed: the human sends it on to Horchestra from the agent map")
+    else:
+        print(f"friction report #{report['id']} recorded; the human has it looked at from the Horchestra folder")
 
 
 def friction_number(words):
@@ -3315,14 +3349,29 @@ def factory_add(args, path):
 
 def factory_accept(args, path):
     human_only({"agent": _caller_is_agent()}, "accepts factory proposals")
-    if not factory.dirty(path):
+    message = " ".join(args.message or [])
+    if args.kind:
+        paths = factory.pending(path).get(args.kind, [])
+        if not paths:
+            print(f"no {factory.kind_label(args.kind).lower()} wait to be accepted")
+            return
+        if args.kind == "roles":
+            factory.catalog(path)
+            paths = paths + ["CATALOG.md"]
+        message = message or f"accept proposed {factory.kind_label(args.kind).lower()}: " + ", ".join(
+            proposal_names(args.kind, paths))
+    elif not factory.dirty(path):
         print("nothing to accept")
         return
-    factory.catalog(path)
-    message = " ".join(args.message)
+    elif not message:
+        raise TeamError("say what you accept in a few words, or pass --kind roles|rules|other")
+    else:
+        factory.catalog(path)
+        paths = None
     if not re.match(r"^\S+ \w+(\(.+\))?: ", message):
         message = "♻️ refactor: " + message
-    factory.commit(path, message)
+    factory.commit(path, message, files=paths)
+    settle_catalog(path)
     print(f"accepted: {message}")
 
 
@@ -3335,11 +3384,41 @@ def factory_reject(args, path):
             else os.path.relpath(p, path) for p in (args.paths or [])]
     if any(p.startswith("..") for p in only):
         raise TeamError("reject takes paths inside the factory")
+    if args.kind:
+        only = factory.pending(path).get(args.kind, [])
+        if not only:
+            print(f"no {factory.kind_label(args.kind).lower()} wait to be rejected")
+            return
     factory.git(path, "stash", "push", "-u", "-m", f"horchestra: rejected proposals {tasks.stamp()}",
                 *(["--"] + only if only else []))
+    settle_catalog(path)
     left = factory.dirty(path)
     print(f"rejected {', '.join(only) if only else 'all proposals'}; kept in `git -C {path} stash list`"
           + (f"; still pending:\n{left}" if left else ""))
+
+
+def proposal_names(kind, paths):
+    """Short names for a commit message: roles and skills by folder, rule files by name."""
+    names = []
+    for rel in paths:
+        parts = rel.split("/")
+        name = parts[1] if kind == "roles" and len(parts) > 2 else parts[-1]
+        if rel != "CATALOG.md" and name not in names:
+            names.append(name)
+    return names
+
+
+def settle_catalog(path):
+    """Keep CATALOG.md in step with the roles that are committed, as Horchestra's bookkeeping.
+
+    It lists every role folder present, so once no role is pending it must
+    match what was decided; then it is committed, leaving no stray change
+    that would hold the retro open.
+    """
+    if factory.pending(path).get("roles"):
+        return
+    factory.catalog(path)
+    factory.commit(path, "📝 docs: catalog follows the accepted roles", files=["CATALOG.md"])
 
 
 def factory_upgrade(args, path):
@@ -4428,7 +4507,7 @@ def main(argv=None):
     integ.add_argument("branch", nargs="?")
     integ.set_defaults(func=cmd_integration)
     view_p = sub.add_parser("view", help="show the human a repo or a spot in the file viewer (diffs, markdown, code)")
-    view_p.add_argument("what", nargs="*", help="factory | ROLE | subtask N | PATH[:LINE[-LINE]] (default: the project)")
+    view_p.add_argument("what", nargs="*", help="factory [PATH] | friction | ROLE | subtask N | PATH[:LINE[-LINE]] (default: the project)")
     view_p.add_argument("--heading", help="open a Markdown file rendered, at this heading")
     view_p.set_defaults(func=cmd_view)
     merge_p = sub.add_parser("merge", help="merge a worktree member's branch into the integration branch")
@@ -4514,7 +4593,7 @@ def main(argv=None):
             finish.add_argument("--evidence", help="files, test command and result (required for cycle work)")
         finish.set_defaults(func=cmd_finish)
     fric = sub.add_parser("friction", help="report what did not work in Horchestra itself; list, show or close reports")
-    fric.add_argument("what", nargs="+", help="what happened, or: list | show N | close N STATUS WHY")
+    fric.add_argument("what", nargs="+", help="what happened, or: list | show N | close N STATUS WHY | approve N.. | decline N..")
     fric.add_argument("--evidence", help="the command and the exact message or behaviour")
     fric.add_argument("--suggest", help="what would have helped")
     fric.add_argument("--all", action="store_true", help="list closed reports too")
@@ -4530,9 +4609,13 @@ def main(argv=None):
     fadd.add_argument("role")
     fadd.add_argument("--as", dest="as_name", help="name in the factory (default: the role)")
     faccept = factory_sub.add_parser("accept", help="the human commits the factory's pending proposals")
-    faccept.add_argument("message", nargs="+")
+    faccept.add_argument("message", nargs="*", help="what you accept (optional with --kind)")
+    faccept.add_argument("--kind", choices=[k for k, _, _ in factory.KINDS],
+                         help="accept only this kind of proposal: roles (and skills), rules (orchestrator) or other")
     freject = factory_sub.add_parser("reject", help="the human sets pending proposals aside (git stash), all or by path")
     freject.add_argument("paths", nargs="*", help="files or folders in the factory (default: all proposals)")
+    freject.add_argument("--kind", choices=[k for k, _, _ in factory.KINDS],
+                         help="reject only this kind of proposal: roles (and skills), rules (orchestrator) or other")
     fup = factory_sub.add_parser("upgrade", help="move a member to the factory's current version of its role")
     fup.add_argument("role")
     factory_p.set_defaults(func=cmd_factory, from_team=None, no_fetch=False, role=None, as_name=None, message=None,

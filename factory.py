@@ -75,6 +75,30 @@ def dirty(path=None):
     return git(path or root(), "status", "--porcelain", check=False).stdout.strip()
 
 
+# What the human decides on, one kind at a time (the map shows one block per kind).
+KINDS = (("roles", "Roles", ("roles/", "skills/")), ("rules", "Orchestrator rules", ("orchestrator/",)),
+         ("other", "Other factory files", ("",)))
+# Horchestra's own bookkeeping, regenerated or committed by it: never a proposal.
+BOOKKEEPING = ("CATALOG.md", "projects/")
+
+
+def pending(path=None):
+    """{kind: [paths]} of the proposals waiting for the human, by KINDS (kinds with none left out)."""
+    out = git(path or root(), "status", "--porcelain", "--untracked-files=all", check=False).stdout
+    found = {}
+    for row in out.splitlines():
+        rel = row[3:].split(" -> ")[-1].strip().strip('"')
+        if not rel or rel.startswith(BOOKKEEPING):
+            continue
+        kind = next(k for k, _, prefixes in KINDS if rel.startswith(prefixes))
+        found.setdefault(kind, []).append(rel)
+    return {kind: sorted(found[kind]) for kind, _, _ in KINDS if kind in found}
+
+
+def kind_label(kind):
+    return next(label for k, label, _ in KINDS if k == kind)
+
+
 def commit(path, message, files=None):
     """Commit everything, or only `files` (Horchestra's own bookkeeping), never a proposal with them."""
     if files:
@@ -327,9 +351,8 @@ def install_role(path, name, dest):
                      *(os.path.relpath(src, path) for src in sources.values()), check=False).stdout.strip()
     if unaccepted:
         # The version would name a commit that does not hold what gets copied.
-        raise FactoryError(f"the factory's {name} has changes the human has not accepted yet; ask them to run "
-                           "`horchestra-team factory accept \"<why>\"` (or `factory reject`) in a plain "
-                           "terminal, then hire again")
+        raise FactoryError(f"the factory's {name} has changes the human has not accepted yet; ask them to "
+                           "decide its Roles block in the agent map (`m`, then `y y` or `n n`), then hire again")
     brought = before.get("files", {})
     if before and digest(os.path.join(dest, "ROLE.md")) not in (None, brought.get("ROLE.md")):
         raise FactoryError(f"{os.path.join(dest, 'ROLE.md')} was edited in this project: move the changes to "

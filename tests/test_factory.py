@@ -447,7 +447,7 @@ class FactoryJourneyTest(JourneyCase):
         with open(os.path.join(self.factory, "roles", "econ", "ROLE.md"), "a") as fh:
             fh.write("\nAlways name the row id in error messages.\n")
         fill(self.project, retros.active(self.project), project="001 s1: row ids; cause: role prompt")
-        self.assertIn("uncommitted proposals", self.refused("retro", "close"))
+        self.assertIn("in the agent map", self.refused("retro", "close"))
         self.assertIn("only the human", self.refused("factory", "accept", "x"))  # from the orchestrator
         self.ok("factory", "accept", "📝 docs: econ names row ids in errors", pane=self.human)
         self.assertFalse(factory.dirty(self.factory))
@@ -505,7 +505,7 @@ class FactoryJourneyTest(JourneyCase):
         for change in ("ROLE.md", os.path.join(".claude", "skills", "new", "SKILL.md")):
             with self.subTest(change=change):
                 write(os.path.join(self.factory, "roles", "econ", change), "not accepted yet")
-                self.assertIn("factory accept", self.refused("hire", "econ", "--from-factory", "--task", "t"))
+                self.assertIn("Roles block in the agent map", self.refused("hire", "econ", "--from-factory", "--task", "t"))
                 self.assertNotIn("econ", [m["role"] for m in self.team_data()["member"]])
                 self.ok("factory", "reject", pane=self.human)
         self.hire("econ", "t", "--from-factory")

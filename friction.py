@@ -20,6 +20,7 @@ import time
 
 TEXT_FIELDS = ("what", "evidence", "project", "role", "version", "reported")
 STATUSES = ("fixed", "not-a-bug", "duplicate", "wont-fix")
+DECLINED = "declined"  # the human did not send it on
 
 
 class FrictionError(Exception):
@@ -74,9 +75,33 @@ def reports(only_open=True):
         except FrictionError as exc:  # shown as an open report, so it is neither lost nor in the way
             report = {"id": number, "what": f"unreadable: {exc}", "evidence": "", "project": "?", "role": "?",
                       "version": "?", "reported": "?", "closed": None}
-        if not only_open or not report["closed"]:
+        if not only_open or not (report["closed"] or report.get("proposed")):
             found.append(report)
     return found
+
+
+def proposed(project=None):
+    """Reports an agent made that wait for the human to send them on (all projects, or one)."""
+    return [r for r in reports(only_open=False) if r.get("proposed") and not r["closed"]
+            and (project is None or r["project"] == project)]
+
+
+def decide(numbers, approve, version, now=None):
+    """The human sends proposed reports on (approve) or drops them; returns the reports changed."""
+    changed = []
+    with locked():
+        for number in numbers:
+            report = load(number)
+            if not report.get("proposed") or report["closed"]:
+                continue
+            if approve:
+                report["proposed"] = False
+            else:
+                report["closed"] = {"status": DECLINED, "why": "the human did not send it on", "version": version,
+                                    "at": stamp(now)}
+            _write({k: v for k, v in report.items() if k != "id"} | {"id": number})
+            changed.append(report)
+    return changed
 
 
 def _write(report):
@@ -87,14 +112,17 @@ def _write(report):
     os.replace(tmp, path)
 
 
-def add(what, evidence, project, role, version, suggest="", now=None):
-    """Record one report; evidence is the command and the exact message or behaviour."""
+def add(what, evidence, project, role, version, suggest="", now=None, proposed=False):
+    """Record one report; evidence is the command and the exact message or behaviour.
+
+    `proposed`: an agent's report, which waits for the human to send it on.
+    """
     if not what.strip() or not evidence.strip():
         raise FrictionError("say what happened, and give the evidence: the command and the exact message")
     with locked():
         report = {"id": (numbers() or [0])[-1] + 1, "what": " ".join(what.split()), "evidence": evidence.strip(),
                   "suggest": " ".join(suggest.split()), "project": project, "role": role, "version": version,
-                  "reported": stamp(now), "closed": None}
+                  "reported": stamp(now), "closed": None, "proposed": bool(proposed)}
         _write(report)
     return report
 
@@ -120,6 +148,8 @@ def line(report):
     closed = report.get("closed")
     if closed:
         head += f" · {closed.get('status')} in {closed.get('version')}: {closed.get('why')}"
+    elif report.get("proposed"):
+        head += " · waiting for the human to send it on"
     return f"{head}\n    {report['what']}"
 
 

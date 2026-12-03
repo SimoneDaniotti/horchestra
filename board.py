@@ -12,6 +12,8 @@ import tomllib
 
 import cycles
 import explore
+import factory
+import friction
 import retros
 import tasks
 
@@ -24,6 +26,7 @@ SUBTASK_CELL = {"proposed": ("plan", "?"), "countered": ("plan", "!"), "agreed":
 ORCH_CELL = {"align": "grill", "plan": "tickets", "implement": "assigns", "verify": "review"}
 TASK_GLYPH = {"open": "●", "blocked": "!", "done": "✓", "cancelled": "×"}
 RECENT_TASKS = 3  # closed tasks shown after the open ones
+DECISIONS_SECONDS = 10.0  # how often the factory's pending proposals are looked up (a git call)
 
 
 def find_root(panes):
@@ -52,6 +55,8 @@ class Board:
         self.members = []
         self.retro = ""
         self.explorations = []
+        self.decisions = []
+        self.decisions_at = 0.0
         self.error = ""
 
     def refresh(self, panes):
@@ -64,8 +69,12 @@ class Board:
             self.members = member_roles(self.team_file)
             self.retro = retro_text(self.root)
             self.explorations = explore.open_ones(self.root)
+            if time.monotonic() - self.decisions_at >= DECISIONS_SECONDS:
+                self.decisions = decisions(self.root)
+                self.decisions_at = time.monotonic()
             self.error = ""
-        except (cycles.CycleError, retros.RetroError, explore.ExploreError, tasks.TaskError, OSError, ValueError) as exc:
+        except (cycles.CycleError, retros.RetroError, explore.ExploreError, tasks.TaskError, factory.FactoryError,
+                friction.FrictionError, OSError, ValueError) as exc:
             self.error = str(exc)[:100]
 
     @property
@@ -162,6 +171,42 @@ def explore_view(board, number):
         return []
     heading = "Findings" if explore.stage(state) == "exploring" else "Handoff"
     return [os.path.relpath(explore.doc_path(board.root, state), board.root), "--heading", heading]
+
+
+def decisions(root):
+    """What waits for the human to accept or reject, one block per kind.
+
+    The factory's proposals by kind (roles, orchestrator rules, other), and
+    the reports this team's agents made for Horchestra. Each is
+    {key, label, names, accept, reject, view}: the last three are the
+    `horchestra-team` arguments the map runs.
+    """
+    out = []
+    if factory.exists():
+        for kind, paths in factory.pending().items():
+            names = []
+            for rel in paths:
+                parts = rel.split("/")
+                name = parts[1] if kind == "roles" and len(parts) > 2 else parts[-1]
+                if name not in names:
+                    names.append(name)
+            out.append({"key": kind, "label": factory.kind_label(kind), "names": names,
+                        "accept": ["factory", "accept", "--kind", kind],
+                        "reject": ["factory", "reject", "--kind", kind], "view": ["factory", paths[0]]})
+    reports = friction.proposed(os.path.basename(root))
+    if reports:
+        numbers = [str(r["id"]) for r in reports]
+        out.append({"key": "horchestra", "label": "Horchestra", "names": [f"#{n}" for n in numbers],
+                    "count": f"{len(reports)} report{'s' * (len(reports) != 1)}",
+                    "accept": ["friction", "approve", *numbers], "reject": ["friction", "decline", *numbers],
+                    "view": ["friction"]})
+    return out
+
+
+def decision_line(item):
+    """One block's line: `Roles (2): bench, builder`."""
+    count = item.get("count") or str(len(item["names"]))
+    return f"{item['label']} ({count}): {', '.join(item['names'])}"
 
 
 def retro_text(root, now=None):

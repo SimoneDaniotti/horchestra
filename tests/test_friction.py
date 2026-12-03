@@ -78,7 +78,14 @@ class FrictionJourneyTest(JourneyCase):
         self.human = self.herdr.root_pane(self.herdr.add_tab(self.ws, "shell"))
 
     def test_an_agent_reports_and_only_the_maintainer_closes(self):
-        self.ok("friction", "approve", "said X", "--evidence", "$ approve fe", "--suggest", "say Y")
+        self.assertIn("proposed", self.ok("friction", "approve", "said X", "--evidence", "$ approve fe",
+                                          "--suggest", "say Y"))
+        self.assertIn("no friction reports", self.ok("friction", "list"))  # not sent on yet
+        self.assertIn("waiting for the human", self.ok("friction", "list", "--all"))
+        code, _, err = self.run_team("friction", "approve", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("only the human", err)
+        self.assertIn("sent on", self.ok("friction", "approve", "1", pane=self.human))
         self.assertIn("approve said X", self.ok("friction", "list"))
         shown = self.ok("friction", "show", "1")
         for part in ("$ approve fe", "say Y", "orchestrator", "proj"):
@@ -93,6 +100,16 @@ class FrictionJourneyTest(JourneyCase):
         self.ok("friction", "close", "1", "fixed", "says Y now", pane=self.human, cwd=team.PLUGIN_ROOT)
         self.assertIn("no friction reports", self.ok("friction", "list"))
         self.assertIn("says Y now", self.ok("friction", "list", "--all"))
+
+    def test_the_human_drops_a_proposed_report(self):
+        self.ok("friction", "it hung", "--evidence", "$ x")
+        self.ok("friction", "it hung again", "--evidence", "$ y")
+        self.assertEqual([r["id"] for r in friction.proposed("proj")], [1, 2])
+        self.assertIn("dropped: #2", self.ok("friction", "decline", "2", pane=self.human))
+        self.assertIn("nothing (already decided)", self.ok("friction", "decline", "2", pane=self.human))
+        self.assertEqual([r["id"] for r in friction.proposed("proj")], [1])
+        self.assertIn("declined", self.ok("friction", "list", "--all"))
+        self.assertEqual(friction.reminder(), "", "a report not sent on does not reach the maintainer")
 
     def test_a_report_may_start_with_a_commands_name(self):
         self.ok("friction", "list", "command", "hung", "--evidence", "$ x")

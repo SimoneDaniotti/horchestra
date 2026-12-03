@@ -206,6 +206,8 @@ def help_lines(overview):
         ("x", "explorations: arrows pick one, Enter reads its findings (Esc back)"),
         ("click", "a task, a phase box (double: its part of plan.md) or a subtask (double: its files)"),
         ("y y", "approve the cycle's gate when it waits for you"),
+        ("m", "decisions waiting for you (factory roles, orchestrator rules, Horchestra reports): "
+              "↑↓ pick, y y accept, n n reject, f its files (Esc back)"),
         ("f", "file viewer on the selected subtask, task or agent"),
         ("b", "cycle, explore (and tasks) sections: show / hide"),
         ("[ ]", "activity: shorter / longer"),
@@ -326,9 +328,10 @@ class App:
         self.board = board.Board()
         self.show_board = True
         self.show_tasks = False
-        self.focus = "map"  # or "tasks" / "cycle" / "explore": arrows move in that section
-        self.board_sel = {"tasks": 0, "cycle": 0, "explore": 0}
+        self.focus = "map"  # or "tasks" / "cycle" / "explore" / "decide": arrows move in that section
+        self.board_sel = {"tasks": 0, "cycle": 0, "explore": 0, "decide": 0}
         self.confirm = 0.0  # when `y` was first pressed
+        self.confirm_what = None  # the decision a first `y` or `n` was for
         self.cycle_phase = None  # selected phase box ("phase:<name>") in the cycle graph
         self.cycle_sub = False  # Enter on a phase: arrows move through its subtasks
         self.listings = {}  # (pane_id, session) -> skillset.Listing
@@ -792,7 +795,10 @@ class App:
     def board_lines(self, w):
         """[(text, attr)] for the tasks and cycle sections, under the agents."""
         attr, b, out = self.styles, self.board, []
-        if not self.show_board or self.overview or not b.root:
+        if self.overview or not b.root:
+            return out
+        out += self.decision_lines(w)
+        if not self.show_board:
             return out
         items = b.task_items()
         if items and self.show_tasks:
@@ -1060,6 +1066,50 @@ class App:
         if hc.call_quiet(*base, "--placement", "tab", "--workspace", workspace, "--focus") is None:
             self.flash("could not open the zoom pane")
 
+    def decision_lines(self, w):
+        """The decisions waiting for the human: one block per kind, above everything else on the board."""
+        attr, items = self.styles, self.board.decisions
+        if not items:
+            return []
+        focused = self.focus == "decide"
+        title = "DECIDE  ↑↓ · y y accept · n n reject · f files · Esc" if focused else "DECIDE  m"
+        out = [("── " + board.fit(title, w - 4) + " " + "─" * w, attr["accent"] if focused else attr["needs"],
+                "board:decide")]
+        sel = min(self.board_sel["decide"], len(items) - 1)
+        for i, item in enumerate(items):
+            style = curses.A_REVERSE if focused and i == sel else attr["needs"]
+            out.append((" " + board.fit("! " + board.decision_line(item), w - 2), style, f"decide:{i}"))
+        return out
+
+    def selected_decision(self):
+        items = self.board.decisions
+        return items[max(0, min(self.board_sel["decide"], len(items) - 1))] if items else None
+
+    def decide(self, accept):
+        """`y y` accepts, `n n` rejects the selected block: the human's decision, run as a command."""
+        item = self.selected_decision()
+        if item is None:
+            self.flash("nothing waits for you to decide")
+            return
+        verb = "accept" if accept else "reject"
+        what = (item["key"], verb)
+        now = time.monotonic()
+        if self.confirm_what != what or now - self.confirm > CONFIRM_SECONDS:
+            self.confirm, self.confirm_what = now, what
+            self.flash(f"press {'y' if accept else 'n'} again to {verb}: {board.decision_line(item)}")
+            return
+        self.confirm, self.confirm_what = 0.0, None
+        try:
+            proc = subprocess.run([sys.executable, TEAM, "--file", self.board.team_file, *item[verb]],
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self.flash(f"{verb} failed: {exc}")
+            return
+        lines = (proc.stdout + proc.stderr).strip().splitlines()
+        self.flash((lines[-1] if lines else f"{verb}ed")[:200])
+        self.board.decisions_at = 0.0  # look again now
+        self.refresh()
+
     def approve(self):
         """`y` twice: the human approves the cycle's gate from the map."""
         b = self.board
@@ -1193,6 +1243,11 @@ class App:
         elif kind == "task":
             self.focus = "tasks"
             self.board_sel["tasks"] = int(value)
+        elif kind == "decide":
+            self.focus = "decide"
+            self.board_sel["decide"] = int(value)
+            if double:
+                self.view(self.selected_decision()["view"])  # its files, in the file viewer
         elif kind == "phase":
             self.focus = "cycle"
             self.cycle_phase = key
@@ -1227,8 +1282,8 @@ class App:
             return True
         if key == ord("q"):
             return False
-        if key in (ord("o"), ord("c"), ord("x")):
-            section = {ord("o"): "tasks", ord("c"): "cycle", ord("x"): "explore"}[key]
+        if key in (ord("o"), ord("c"), ord("x"), ord("m")):
+            section = {ord("o"): "tasks", ord("c"): "cycle", ord("x"): "explore", ord("m"): "decide"}[key]
             self.focus = "map" if self.focus == section else section
             if section == "tasks":
                 self.show_tasks = self.focus == "tasks"
@@ -1258,6 +1313,14 @@ class App:
         if self.focus == "explore" and key in (curses.KEY_ENTER, 10, 13):
             self.view()
             return True
+        if self.focus == "decide" and key in (ord("y"), ord("n")):
+            self.decide(key == ord("y"))
+            return True
+        if self.focus == "decide" and key == ord("f"):
+            item = self.selected_decision()
+            if item:
+                self.view(item["view"])
+            return True
         if key == ord("y"):
             self.approve()
             return True
@@ -1271,7 +1334,8 @@ class App:
         if self.focus != "map" and key in (curses.KEY_UP, curses.KEY_DOWN, ord("w"), ord("s"), ord("k"), ord("j")):
             step = -1 if key in (curses.KEY_UP, ord("w"), ord("k")) else 1
             count = len({"tasks": self.board.task_items, "cycle": self.board.subtask_items,
-                         "explore": lambda: self.board.explorations}[self.focus]())
+                         "explore": lambda: self.board.explorations,
+                         "decide": lambda: self.board.decisions}[self.focus]())
             self.board_sel[self.focus] = max(0, min(count - 1, self.board_sel[self.focus] + step))
             return True
         if key in (curses.KEY_UP, ord("w"), ord("k")):
