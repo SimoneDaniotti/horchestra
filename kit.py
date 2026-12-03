@@ -34,20 +34,31 @@ VENDOR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "skills-kit")
 
 ORCHESTRATOR_SKILLS = (
     # it uses these itself
-    "grilling", "writing-for-agents", "code-review", "domain-modeling", "pr",
-    # the human types these in its pane
+    "grilling", "writing-for-agents", "code-review", "domain-modeling", "pr", "wizard",
+    # the human types these in its pane (wayfinder and improve-codebase-architecture explore)
     "grill-with-docs", "to-spec", "to-tickets", "retro", "wayfinder", "setup-matt-pocock-skills",
+    "improve-codebase-architecture", "to-questionnaire", "triage",
 )
 MEMBER_SKILLS = ("tdd", "diagnosing-bugs", "prototype", "research",
-                 "codebase-design",  # tdd leans on codebase-design
-                 "teach")  # typed in a tutor member's pane
+                 "codebase-design")  # tdd leans on codebase-design
+# A member gets one of these only when its role names it (uses_skills / only_skills):
+# a reviewer's code-review, a tutor's teach (typed in its pane), wizard for steps only the human can do.
+ON_REQUEST_SKILLS = ("code-review", "teach", "wizard")
+EVERYONE_SKILLS = ("wait-what",)  # the human types it in any agent's pane
 # Horchestra's own skills (not from upstream, so `kit update` leaves them alone).
 OWN_ORCHESTRATOR_SKILLS = ("find-skills",)
 OWN_MEMBER_SKILLS = ("simple-code",)
 VERIFIER_SKILLS = ("read-through", "prove-checks")
 _MEMBER = MEMBER_SKILLS + OWN_MEMBER_SKILLS
-AUDIENCES = {"orchestrator": ORCHESTRATOR_SKILLS + OWN_ORCHESTRATOR_SKILLS, "member": _MEMBER,
-             "verifier": _MEMBER + VERIFIER_SKILLS}
+AUDIENCES = {"orchestrator": ORCHESTRATOR_SKILLS + EVERYONE_SKILLS + OWN_ORCHESTRATOR_SKILLS,
+             "member": _MEMBER + EVERYONE_SKILLS, "verifier": _MEMBER + EVERYONE_SKILLS + VERIFIER_SKILLS}
+# Upstream's skills this copy carries (what `kit update` merges).
+UPSTREAM_SKILLS = tuple(dict.fromkeys(ORCHESTRATOR_SKILLS + MEMBER_SKILLS + ON_REQUEST_SKILLS + EVERYONE_SKILLS))
+# They work with the human (interview, plan, glossary, retro): a member never gets one.
+ORCHESTRATOR_ONLY = tuple(s for s in ORCHESTRATOR_SKILLS + OWN_ORCHESTRATOR_SKILLS
+                          if s not in ON_REQUEST_SKILLS + EVERYONE_SKILLS)
+OWN_SKILLS = {"orchestrator": OWN_ORCHESTRATOR_SKILLS, "member": OWN_MEMBER_SKILLS,
+              "verifier": OWN_MEMBER_SKILLS + VERIFIER_SKILLS}
 
 
 def root(state_dir):
@@ -92,10 +103,15 @@ def _find_skills(src):
 
 
 def build(state_dir):
-    """(Re)link each audience's skills from the copy; returns names missing from it."""
+    """(Re)link each audience's skills from the copy; returns names missing from it.
+
+    `<audience>-own` holds only Horchestra's own skills, for when Matt's plugin
+    already gives an agent the rest.
+    """
     available = _find_skills(source(state_dir))
     missing = []
-    for audience, names in AUDIENCES.items():
+    folders = {**AUDIENCES, **{f"{a}-own": OWN_SKILLS[a] for a in AUDIENCES}}
+    for audience, names in folders.items():
         target = skills_dir(state_dir, audience)
         os.makedirs(target, exist_ok=True)
         for entry in os.listdir(target):
@@ -218,7 +234,7 @@ def update(state_dir=None, repo=None, timeout=120):
         before, after, ours = (_skill_dirs(clone, base) if base else {}), _skill_dirs(clone, head), \
             _find_skills(dest)
         changed, conflicts, gone = [], [], []
-        for name in dict.fromkeys(ORCHESTRATOR_SKILLS + MEMBER_SKILLS):
+        for name in UPSTREAM_SKILLS:
             if name not in after:
                 if name in before:
                     gone.append(name)  # kept as it is: it is Horchestra's now
@@ -278,10 +294,69 @@ def names(state_dir, audience):
 
 
 def active_folder(state_dir, audience, claude_dir, enabled=True):
-    """The folder to --add-dir for this audience, or None when the kit adds nothing."""
-    if not enabled or plugin_installed(claude_dir) or not names(state_dir, audience):
+    """The folder to --add-dir for this audience, or None when the kit adds nothing.
+
+    With Matt's plugin installed, only Horchestra's own skills (the plugin has the rest).
+    """
+    if not enabled or not names(state_dir, audience):
         return None
+    if plugin_installed(claude_dir):
+        own = f"{audience}-own"
+        return folder(state_dir, own) if os.path.isdir(skills_dir(state_dir, own)) and \
+            os.listdir(skills_dir(state_dir, own)) else None
     return folder(state_dir, audience)
+
+
+def requested(member):
+    """The on-request skills a member's role names."""
+    wanted = list(member.get("uses_skills") or []) + list(member.get("only_skills") or [])
+    return [n for n in dict.fromkeys(wanted) if n in ON_REQUEST_SKILLS]
+
+
+def extra_folder(state_dir, key, member, claude_dir, enabled=True):
+    """A folder with the on-request skills one member's role names, linked for it alone (None: none).
+
+    Rebuilt at each launch, so a skill the role no longer names goes away.
+    """
+    base = os.path.join(root(state_dir), "extra", key)
+    target = os.path.join(base, ".claude", "skills")
+    names = requested(member) if enabled and not plugin_installed(claude_dir) else []
+    available = _find_skills(source(state_dir))
+    names = [n for n in names if n in available]
+    if os.path.isdir(target):
+        for entry in os.listdir(target):
+            if entry not in names and os.path.islink(os.path.join(target, entry)):
+                os.remove(os.path.join(target, entry))
+    if not names:
+        return None
+    os.makedirs(target, exist_ok=True)
+    for name in names:
+        link = os.path.join(target, name)
+        if not (os.path.islink(link) and os.readlink(link) == available[name]):
+            if os.path.lexists(link):
+                os.remove(link)
+            os.symlink(available[name], link)
+    return base
+
+
+def extra_paths(state_dir, member, enabled=True):
+    """Skill folder paths of a member's on-request skills, for an Antigravity agent.md."""
+    available = _find_skills(source(state_dir)) if enabled else {}
+    return [available[n] for n in requested(member) if n in available]
+
+
+def describe(state_dir=None):
+    """{name: one-line description} of every skill in the copy (from its SKILL.md)."""
+    out = {}
+    for name, path in _find_skills(source(state_dir)).items():
+        try:
+            with open(os.path.join(path, "SKILL.md"), encoding="utf-8") as fh:
+                head = fh.read(4000)
+        except OSError:
+            continue
+        found = re.search(r'^description:\s*"?(.*?)"?\s*$', head, re.M)
+        out[name] = (found.group(1) if found else "").replace('\\"', '"')
+    return out
 
 
 def skill_paths(state_dir, audience, enabled=True):

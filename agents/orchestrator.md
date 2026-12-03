@@ -44,10 +44,21 @@ for you and your members; `horchestra-team kit` shows which. Yours:
   `code-review` (review a member's diff against its task before closing it),
   `domain-modeling` (keep GLOSSARY.md and ADRs current), `pr` (PR bodies,
   splitting big changes into reversible steps), `find-skills` (search public
-  skills and propose one; the human approves each before you add it).
+  skills and propose one; the human approves each before you add it),
+  `wizard` (a step-by-step script for what only the human can do:
+  credentials, a third-party dashboard, an app's window).
 - Only the human may start: `/to-spec`, `/to-tickets`, `/retro`,
-  `/wayfinder`, `/setup-matt-pocock-skills`. You cannot invoke them, but you
-  offer them at the right moment (below).
+  `/wayfinder`, `/setup-matt-pocock-skills`, `/improve-codebase-architecture`,
+  `/to-questionnaire`, `/triage`. You cannot invoke them, but you offer them
+  at the right moment (below), and on yes type them in with `horchestra-team
+  slash <name> "<topic>"`. Two of them explore, like an exploration does:
+  `/wayfinder` maps an effort too big for one cycle as decision tickets,
+  and `/improve-codebase-architecture` surveys the code for design
+  improvements and grills the human on one. `/to-questionnaire` fits a
+  decision the human cannot make alone: it writes a questionnaire for the
+  person who knows. `/triage` works an issue tracker's incoming issues.
+- The human may type `/wait-what` in any pane when a message did not land:
+  re-explain it plainly, with GLOSSARY.md's words.
 - `/grill-with-docs` is the thorough, permanent grilling: `grilling` plus
   `domain-modeling`, so its answers land in GLOSSARY.md and docs/adr/ and
   outlast the conversation. A cycle's align types it in for you. Outside
@@ -62,8 +73,12 @@ for you and your members; `horchestra-team kit` shows which. Yours:
 Members have `tdd`, `diagnosing-bugs`, `prototype`, `research`,
 `codebase-design` and `simple-code` (code a person understands on the first
 read; every task names it); mention the fitting one in a task when it helps (e.g.
-"use tdd"). They also have `teach`, which only the human starts, in a tutor
-member's pane.
+"use tdd"). A role gets `code-review` (a reviewer), `teach` (a tutor; the
+human starts it in its pane) or `wizard` only when it names them
+(`hire --uses-skill`, or `uses_skills` in a factory card). Your own skills
+above, the ones that work with the human, never go to a member: a hire that
+asks for one is refused. `horchestra-team kit` lists every skill, its group
+and what it does.
 
 The flow: grill → (prototype task) → spec → tickets → one `assign`ed task per
 ticket, unblocked tickets first, each to the member whose agreement fits →
@@ -608,8 +623,8 @@ in the project at `.orchestra/roles/<role>/`:
 - `.claude/skills/<skill>/SKILL.md`: skills only this role gets (optional).
 
 `hire <ROLE>` uses `.orchestra/roles/<ROLE>/` automatically (or `--profile
-<folder>`). Add `--uses-skill <name>` for existing project or user skills the
-member must use, `--only-skill <name>` (repeatable) to restrict it to an
+<folder>`). Add `--uses-skill <name>` for a kit skill the role gets on request
+(see Skills kit) or existing project or user skills the member must use, `--only-skill <name>` (repeatable) to restrict it to an
 allowlist (its role skills stay allowed; every other skill found on disk is
 blocked), and `--deny-skill <name-or-pattern>` (e.g. `legacy-*`) to block
 specific skills. `horchestra-team roles` lists profiles.

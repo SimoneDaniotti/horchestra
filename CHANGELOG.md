@@ -106,6 +106,17 @@
   that held up a second time and fit any team, as friction reports marked
   "candidate for Horchestra", so the factory keeps only unproven lessons and
   the human's own preferences.
+- The skills kit carries five more of Matt Pocock's skills and gives each
+  skill to the right agents: the orchestrator's (grilling, domain-modeling,
+  to-spec, retro, wayfinder, and new: improve-codebase-architecture,
+  to-questionnaire, triage, wizard) never go to a member, and a hire asking
+  for one is refused; members keep tdd, diagnosing-bugs, prototype,
+  research and codebase-design; code-review, teach and wizard reach a
+  member only when its role names them (`hire --uses-skill`, or uses_skills
+  in a factory card), loaded for it alone; wait-what is in every pane.
+  `horchestra-team kit` lists the groups with what each skill does. With
+  Matt's Claude Code plugin installed, agents still get Horchestra's own
+  skills. The copy is level with upstream fe3b143.
 - The agent map has a DECIDE section for what waits on the human after a
   retro, one block per kind: the factory's Roles, its Orchestrator rules,
   and Horchestra (the reports agents made). `m` selects it, `f` opens a

@@ -16,8 +16,9 @@ REAL_AGENT_COMMANDS = team.agent_commands
 UPSTREAM = {
     "engineering": ["code-review", "domain-modeling", "pr", "grill-with-docs", "to-spec", "to-tickets",
                     "retro", "wayfinder", "setup-matt-pocock-skills", "tdd", "diagnosing-bugs",
-                    "prototype", "research", "codebase-design", "implement-spec"],
-    "productivity": ["grilling", "writing-for-agents", "teach"],
+                    "prototype", "research", "codebase-design", "implement-spec", "wizard",
+                    "improve-codebase-architecture", "triage"],
+    "productivity": ["grilling", "writing-for-agents", "teach", "to-questionnaire", "wait-what"],
     "in-progress": ["chief-of-staff"],
     "horchestra": ["prove-checks", "read-through", "simple-code", "find-skills"],  # Horchestra's own, in its copy
 }
@@ -194,13 +195,15 @@ class KitLaunchTest(KitCase):
         self.assertEqual(self.orchestrator_add_dirs(), [])
         self.assertIn("off for this space", self.ok("kit"))
 
-    def test_the_skills_plugin_already_gives_claude_agents_everything(self):
+    def test_with_the_skills_plugin_agents_get_only_horchestras_own_skills(self):
         self.fetch()
         os.makedirs(os.path.join(self.claude, "plugins"))
         with open(os.path.join(self.claude, "plugins", "installed_plugins.json"), "w") as fh:
             fh.write('{"version": 2, "plugins": {"mattpocock-skills@claude-plugins-official": []}}')
         self.init_team()
-        self.assertEqual(self.orchestrator_add_dirs(), [])
+        dirs = self.orchestrator_add_dirs()
+        self.assertEqual(dirs, [kit.folder(self.state, "orchestrator-own")])
+        self.assertEqual(sorted(os.listdir(os.path.join(dirs[0], ".claude", "skills"))), ["find-skills"])
         self.assertIn("plugin is installed", self.ok("kit"))
 
     def test_an_allowlist_blocks_kit_skills_it_does_not_name(self):
@@ -220,6 +223,62 @@ class KitLaunchTest(KitCase):
         with open(os.path.join(self.project, ".agents", "agents", "horchestra-fe", "agent.md")) as fh:
             agent = fh.read()
         self.assertIn(os.path.join(kit.skills_dir(self.state, "member"), "tdd"), agent)
+
+
+class SkillGroupsTest(KitCase):
+    """Who may have which kit skill: the orchestrator's, members' by default, members' on request."""
+
+    def setUp(self):
+        super().setUp()
+        self.fetch()
+        self.init_team()
+
+    def add_dirs(self, pane):
+        args = self.last_launch(pane)["args"]
+        i = args.index("--add-dir")
+        return [a for a in args[i + 1:] if not a.startswith("-")]
+
+    def test_the_groups(self):
+        for name in ("grilling", "grill-with-docs", "domain-modeling", "to-spec", "retro", "wayfinder",
+                     "improve-codebase-architecture", "to-questionnaire", "triage", "find-skills"):
+            self.assertIn(name, kit.ORCHESTRATOR_ONLY)
+        self.assertNotIn("code-review", kit.ORCHESTRATOR_ONLY)  # the orchestrator's, and a reviewer's on request
+        self.assertNotIn("teach", kit.names(self.state, "member"))
+        self.assertIn("wizard", kit.names(self.state, "orchestrator"))
+        for audience in kit.AUDIENCES:
+            self.assertIn("wait-what", kit.names(self.state, audience))
+
+    def test_a_role_that_names_an_on_request_skill_gets_it_alone(self):
+        reviewer = self.hire("reviewer", "review", "--uses-skill", "code-review")
+        extra = [d for d in self.add_dirs(reviewer) if "/extra/" in d]
+        self.assertEqual(len(extra), 1)
+        self.assertEqual(os.listdir(os.path.join(extra[0], ".claude", "skills")), ["code-review"])
+        plain = self.hire("fe", "frontend")
+        self.assertFalse([d for d in self.add_dirs(plain) if "/extra/" in d])
+
+    def test_a_member_never_gets_the_orchestrators_skills(self):
+        for skill in ("grilling", "domain-modeling", "retro"):
+            code, _, err = self.run_team("hire", "pm", "--task", "t", "--uses-skill", skill)
+            self.assertEqual(code, 1)
+            self.assertIn("the orchestrator's skill", err)
+        self.assertNotIn("pm", [m["role"] for m in self.team_data()["member"]])
+
+    def test_an_unknown_skill_is_noted_not_refused(self):
+        out = self.ok("hire", "viz", "--task", "t", "--uses-skill", "dataviz")
+        self.assertIn("dataviz not found", out)
+
+    def test_antigravity_gets_its_on_request_skills_by_path(self):
+        space = team.Space(self.ws, self.team_file, self.team_data())
+        member = {"role": "ops", "kind": "agy", "task": "t", "uses_skills": ["wizard"]}
+        team.member_args(space, member, team.load_profile(space, member))
+        with open(os.path.join(self.project, ".agents", "agents", "horchestra-ops", "agent.md")) as fh:
+            self.assertIn(os.path.join("engineering", "wizard"), fh.read())
+
+    def test_kit_lists_each_group_with_what_each_skill_does(self):
+        out = self.ok("kit")
+        self.assertIn("orchestrator only", out)
+        self.assertIn("a member on request", out)
+        self.assertIn("    wizard: wizard", out)  # the fake copy's description is the name
 
 
 class KitRefreshTest(KitCase):

@@ -703,11 +703,27 @@ def task_prompt(task):
             f"if you cannot finish it, run `horchestra-team blocked {task['id']} \"<why>\"`.")
 
 
+def check_member_skills(space, member):
+    """Refuse a member the orchestrator's skills; note names Horchestra cannot find anywhere."""
+    wanted = list(dict.fromkeys(list(member.get("uses_skills") or []) + list(member.get("only_skills") or [])))
+    theirs = [n for n in wanted if n in kit.ORCHESTRATOR_ONLY]
+    if theirs:
+        raise TeamError(f"{', '.join(theirs)}: the orchestrator's skill{'s' * (len(theirs) > 1)}, which work with "
+                        "the human (interview, plan, glossary, retro), so a member does not get "
+                        f"{'them' if len(theirs) > 1 else 'it'}; `horchestra-team kit` lists what members can have")
+    folder = os.path.join(roles.roles_root(space.root), member.get("profile") or member["role"])
+    known = set(kit.describe()) | set(roles.skills_in(folder)) | set(roles.discover_skills(space.root))
+    unknown = [n for n in wanted if n not in known and ":" not in n]
+    if unknown:
+        print(f"note: {', '.join(unknown)} not found in the kit, the role's folder, the project or your own "
+              "skills; a plugin or claude.ai skill works if the member's session has it, otherwise check the name")
+
+
 def load_profile(space, member):
     try:
         return roles.load(space.root, space.team, member,
-                          extra_skills=kit.names(STATE_DIR, audience_of(member)) if kit_dirs(space.team, audience_of(member))
-                          else ())
+                          extra_skills=(kit.names(STATE_DIR, audience_of(member)) + kit.requested(member))
+                          if kit_dirs(space.team, audience_of(member)) else ())
     except roles.RoleError as exc:
         raise TeamError(str(exc)) from exc
 
@@ -1122,7 +1138,8 @@ def member_args(space, member, profile):
         try:
             return roles.agy_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile,
                                   team_context(space, member["role"]),
-                                  kit.skill_paths(STATE_DIR, audience_of(member), kit_enabled(space.team)),
+                                  kit.skill_paths(STATE_DIR, audience_of(member), kit_enabled(space.team))
+                                  + kit.extra_paths(STATE_DIR, member, kit_enabled(space.team)),
                                   agent_root=agent_root, allow=agy_allow(space.team, member)) + args
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
@@ -1143,9 +1160,11 @@ def member_args(space, member, profile):
                                    mcp_path(key))
         except roles.RoleError as exc:
             raise TeamError(f"{member['role']}: {exc}") from exc
+    extra = kit.extra_folder(STATE_DIR, key, member, roles.claude_config_dir(), kit_enabled(space.team))
     try:
         launch = roles.claude_args(space.root, STATE_DIR, key, profile, context,
-                                   plugins=memory_plugins(False), extra_dirs=kit_dirs(space.team, audience_of(member)),
+                                   plugins=memory_plugins(False),
+                                   extra_dirs=kit_dirs(space.team, audience_of(member)) + ([extra] if extra else []),
                                    guard=GUARD_COMMAND if git_guard_on(space.team) else None,
                                    agent_root=agent_root, writes=writes, mcp_config=mcp)
     except roles.RoleError as exc:
@@ -2630,13 +2649,22 @@ def cmd_kit(args):
         print("  the copy is missing")
         return
     if kit.plugin_installed(roles.claude_config_dir()):
-        print(f"  the {kit.PLUGIN} Claude Code plugin is installed, so Claude agents already have every skill;"
-              " the kit only adds them to Antigravity agents")
+        print(f"  the {kit.PLUGIN} Claude Code plugin is installed, so Claude agents already have Matt's skills;"
+              " the kit adds only Horchestra's own to them, and everything to Antigravity agents")
     if not enabled:
         print("  off for this space (kit = false in team.toml)")
-    for audience in kit.AUDIENCES:
-        have = kit.names(STATE_DIR, audience)
-        print(f"  {audience}: {', '.join(have) or '(none)'}")
+    about = kit.describe(STATE_DIR)
+    groups = (("orchestrator only (works with the human; never a member)", kit.ORCHESTRATOR_ONLY),
+              ("every member, by default", kit.MEMBER_SKILLS + kit.OWN_MEMBER_SKILLS),
+              ("verifiers also", kit.VERIFIER_SKILLS),
+              ("a member on request (hire --uses-skill NAME, or uses_skills in a factory card)",
+               kit.ON_REQUEST_SKILLS),
+              ("everyone (the human types it in any pane)", kit.EVERYONE_SKILLS))
+    for title, names in groups:
+        print(f"  {title}:")
+        for name in names:
+            line = about.get(name)
+            print(f"    {name}: {board.fit(line, 110) if line else '(missing from the copy)'}")
     print("  `kit update` copies upstream's newer versions over it, for review with git diff; restart or "
           "respawn running agents to load changes")
 
@@ -2778,6 +2806,7 @@ def hire(args, undo=None):
         raise TeamError(str(exc)) from exc
     validate_entry(team, member, space.root, f"hire {args.role}")
     refresh_kit(team)
+    check_member_skills(space, member)
     load_profile(space, member)  # fail before touching team.toml
     if member["kind"] in PROFILE_KINDS:
         check = roles.check_agy_agent_file if member["kind"] == "agy" else roles.check_agent_file
