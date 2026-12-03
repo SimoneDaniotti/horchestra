@@ -4616,7 +4616,13 @@ def main(argv=None):
     fire.add_argument("role")
     fire.set_defaults(func=cmd_fire)
 
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
+    # Text after an option (`assign fe --subtask 1 "the brief"`): Python 3.12+
+    # puts it in the trailing text argument; 3.11 leaves it over, so add it there.
+    if extra and isinstance(getattr(args, "text", None), list) and not any(e.startswith("-") for e in extra):
+        args.text += extra
+    elif extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
     try:
         args.func(args)
     except (TeamError, roles.RoleError, tasks.TaskError, hc.HerdrError, cycles.CycleError, explore.ExploreError,
