@@ -2,7 +2,7 @@ id = "horchestra"
 name = "Horchestra"
 version = "0.2.0"
 min_herdr_version = "0.9.3"
-description = "Orchestrator-led agent teams per space, with a live agent map in every tab"
+description = "Run a team of coding agents and stay in charge: an orchestrator plans with you, members build in their own worktrees, you approve the plan, and a live map shows who is doing what"
 platforms = ["linux", "macos"]
 
 # Build the file viewer (viewer/, Rust) from Horchestra's own copy of its source.

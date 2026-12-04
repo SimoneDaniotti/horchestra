@@ -2,13 +2,17 @@
 
 [![ci](https://github.com/SimoneDaniotti/horchestra/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SimoneDaniotti/horchestra/actions/workflows/ci.yml) [![codecov](https://codecov.io/gh/SimoneDaniotti/horchestra/branch/main/graph/badge.svg)](https://codecov.io/gh/SimoneDaniotti/horchestra) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Orchestrator-led agent teams for [Herdr](https://herdr.dev), with a live
-agent map in every tab.
+**Run a team of coding agents in [Herdr](https://herdr.dev) and stay in charge of it.**
+One orchestrator plans the work with you and hands it to members that build in
+their own git worktrees. Nothing counts as done until its check passes, you
+approve at the points that matter, and a live map in every tab shows who is
+doing what.
 
-Start one orchestrator in a space. It adopts the agents already running
-there, hires new ones when the work needs them, and keeps the team in a
-`team.toml` you can read and edit. Every agent tab gets a map of the team;
-the agents in the tab you are looking at are highlighted.
+```bash
+herdr plugin install SimoneDaniotti/horchestra
+herdr plugin action invoke horchestra.setup
+horchestra-team up        # in your project folder
+```
 
 ![A team at work: pulses run down the edges to working agents, reports run back up in green, a message crosses the tree in magenta, a needs-you flag turns red, and the activity plot fills in](docs/images/demo.gif)
 <sub>Yellow: working · green: reported back · magenta: a message between agents · red: needs you. The activity plot underneath is read from each agent's own transcript. (A scripted demo team, sped up: `tools/demo/`.)</sub>
@@ -26,6 +30,100 @@ the agents in the tab you are looking at are highlighted.
 
 ![All-spaces overview: every space side by side with its team](docs/images/overview.png)
 <sub>`prefix+M`: the all-spaces overview along the bottom of a tab</sub>
+
+Horchestra is two ideas: a **team** you can see, and a **cycle** that says
+when work is done.
+
+## The team
+
+One orchestrator per space leads members that each have a role, their own
+instructions and their own git worktree.
+
+- **It forms itself.** The orchestrator adopts the agents already running in
+  the space, hires new ones when the work needs them, and keeps the team in
+  a `team.toml` you can read and edit.
+- **You can see it.** Every agent tab has [the map](#the-map): who is
+  working, who reported back, who needs you, and what each agent runs with.
+  `prefix+M` shows every space at once.
+- **It can be mixed.** Members can be any agent Herdr can start (Claude,
+  Codex, Antigravity, …), so a second model family can verify the first
+  one's work.
+- **It is not lost.** After a Herdr restart, or a closed space, every agent
+  comes back in its own conversation.
+- **It gets better.** Roles come from your own
+  [factory](#the-factory-roles-every-team-is-staffed-from), and each
+  [retro](#retros-every-few-hours-over-several-cycles) turns what went wrong
+  into better roles and rules for the next team.
+
+## The cycle
+
+A [cycle](#cycles-align-plan-implement-verify) takes one piece of work
+through four phases. The map shows where it is:
+
+```text
+ ALIGN  ──▶  PLAN  ──▶  IMPLEMENT  ──▶  VERIFY
+ goal and    subtasks,   members build   checks run again,
+ decisions   reviewed    in worktrees,   diffs reviewed
+             and agreed  test first      against the plan
+    ▲           ▲                           ▲
+   you         you                         you
+ (full)     approve                      (full)
+```
+
+1. **Align.** The orchestrator questions you until the goal and the
+   decisions are written down.
+2. **Plan.** Every subtask gets an owner, the files it may write and a check
+   command. A fresh reviewer reads the plan, and each owner agrees or
+   counters. You approve, and the plan is frozen.
+3. **Implement.** Members build, each in its own worktree. `done` refuses
+   while the subtask's check fails. A change of plan is an amendment you
+   approve.
+4. **Verify.** Every check runs again, the diffs are reviewed against the
+   frozen plan, and you see what changed in the built-in file viewer.
+
+- **Only you approve.** One tap in the Claude app, `y y` in the map, or a
+  command in your own terminal. A command an agent starts is refused.
+- **Two sizes.** A light cycle asks you once, for the plan. A full cycle
+  also asks for the goal and the results.
+- **Not everything is a cycle.** `horchestra-team assign ROLE "..."` hands
+  over a single task, and [explore](#explore-ideas-outside-the-cycle) tries
+  an idea before it is planned.
+
+## Contents
+
+- [The team](#the-team) · [The cycle](#the-cycle)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [The map](#the-map)
+- [Teams](#teams)
+  - [Role profiles: each member's own instructions and skills](#role-profiles-each-members-own-instructions-and-skills)
+  - [Onboarding: when to call a member, how it gets work, when it reports](#onboarding-when-to-call-a-member-how-it-gets-work-when-it-reports)
+  - [Tasks](#tasks)
+  - [Status lines and "needs you"](#status-lines-and-needs-you)
+  - [What each agent runs with](#what-each-agent-runs-with)
+  - [Worktrees and merging](#worktrees-and-merging)
+  - [Cycles: align, plan, implement, verify](#cycles-align-plan-implement-verify)
+  - [Explore: ideas outside the cycle](#explore-ideas-outside-the-cycle)
+  - [Showing diffs: the file viewer](#showing-diffs-the-file-viewer)
+  - [The factory: roles every team is staffed from](#the-factory-roles-every-team-is-staffed-from)
+  - [Retros: every few hours, over several cycles](#retros-every-few-hours-over-several-cycles)
+  - [Friction reports: what did not work in Horchestra](#friction-reports-what-did-not-work-in-horchestra)
+  - [Permission prompts go to the orchestrator](#permission-prompts-go-to-the-orchestrator)
+  - [Skills kit](#skills-kit)
+  - [When the orchestrator offers a skill](#when-the-orchestrator-offers-a-skill)
+  - [Memory for the orchestrator (optional)](#memory-for-the-orchestrator-optional)
+  - [After a Herdr restart](#after-a-herdr-restart)
+  - [Closing and reopening a space](#closing-and-reopening-a-space)
+- [Configuration](#configuration)
+  - [Upgrading from the pre-0.1 names](#upgrading-from-the-pre-01-names)
+- [Uninstall](#uninstall)
+- [How it works](#how-it-works)
+- [Security](#security)
+- [Known limits](#known-limits)
+- [Development](#development)
+- [Credits](#credits)
+- [License](#license)
 
 ## Requirements
 
@@ -58,6 +156,9 @@ what it did:
 | `orchestrator` Claude Code session agent | symlink in `~/.claude/agents` |
 | `prefix+m` toggles the maps, `prefix+M` the all-spaces overview | marked block in `~/.config/herdr/config.toml`, only for keys that are free |
 
+<details>
+<summary>What setup will and will not touch</summary>
+
 It never overwrites files it did not create. A symlink in `~/.local/bin` or
 `~/.claude/agents` is replaced (setup) or removed (teardown) only if it points
 into a Horchestra plugin directory (one whose `herdr-plugin.toml` has id
@@ -69,6 +170,8 @@ written through to its target. If an edit would make a valid config invalid
 TOML, setup or teardown reports an ERROR and leaves the file unchanged. It also checks that Herdr's
 Claude/Codex integrations (and Antigravity's, if `agy` is installed) are current (needed to resume agents after a Herdr
 restart) and suggests turning on notifications if they are off.
+
+</details>
 
 ## Quick start
 
