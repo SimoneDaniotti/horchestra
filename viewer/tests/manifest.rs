@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn manifest_raw() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("herdr-plugin.toml");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("upstream-plugin.toml");
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
 }
 

@@ -86,7 +86,7 @@ fn manifest_windows_action_commands_parse() {
     // surface when the tester presses the key on real Windows. Extract each such payload (the
     // line carrying the de-verbatim marker, unwrapped from its TOML literal) and parse it here.
     let manifest = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("herdr-plugin.toml"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("upstream-plugin.toml"),
     )
     .expect("read manifest");
 

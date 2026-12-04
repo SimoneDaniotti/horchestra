@@ -48,7 +48,7 @@ fn windows_json_consumers_force_utf8_before_convert_from_json() {
         assert_utf8_before_json(name, &script);
     }
 
-    let manifest_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("herdr-plugin.toml");
+    let manifest_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("upstream-plugin.toml");
     let manifest = std::fs::read_to_string(&manifest_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", manifest_path.display()));
     let actions: Vec<&str> = manifest
