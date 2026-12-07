@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A member whose conversation was cleared (`/clear`) is still recognised
+  after a Herdr restart: Claude Code records which conversation the new one
+  came from, and `sync` and the restore follow it. Before, the member kept
+  running without its role tag, its link in the map and its profile, and
+  team.toml pointed at the old conversation.
+- Starting an agent whose Herdr integration is missing or outdated (for
+  example an Antigravity member without `antigravity-cli`) prints a warning
+  with the command to install it: without the integration its conversation
+  is not recorded and cannot be resumed after a restart.
 - An approval given by answering the question is no longer lost when Claude
   Code has already stored its next request: that entry repeats the answer
   without the record of what was picked, and Horchestra read it as "not

@@ -795,6 +795,28 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class UnresumableKindTest(JourneyCase):
+    """Starting an agent Herdr cannot bring back after a restart says so, and how to fix it."""
+
+    def test_an_antigravity_member_without_herdrs_integration_gets_a_warning(self):
+        self.init_team()
+        self.herdr.integrations["antigravity-cli"] = "not installed"
+        out = self.ok("hire", "check", "--task", "verify", "--kind", "agy")
+        self.assertIn("WARNING", out)
+        self.assertIn("herdr integration install antigravity-cli", out)
+
+    def test_no_warning_when_the_integration_is_current(self):
+        self.init_team()
+        out = self.ok("hire", "check", "--task", "verify", "--kind", "agy")
+        self.assertNotIn("WARNING", out)
+
+    def test_an_unreadable_status_is_not_a_warning(self):
+        self.init_team()
+        self.herdr.inject_error(("integration", "status"), "timeout")
+        out = self.ok("hire", "check", "--task", "verify", "--kind", "agy")
+        self.assertNotIn("WARNING", out)
+
+
 class KeptConversationTest(JourneyCase):
     """An agent that is not running is started with its recorded conversation, never a new one."""
 
@@ -822,6 +844,35 @@ class KeptConversationTest(JourneyCase):
         self.assertEqual(self.member("fe")["session"], session, "team.toml still points at it")
         self.assertEqual([t for t in self.herdr.prompts_to(fe) if t.startswith("Your brief")][1:], [],
                          "its brief is in the conversation already")
+
+    def test_a_member_cleared_before_a_restart_is_still_this_teams(self):
+        fe = self.build_team()
+        hc.call("agent", "prompt", self.herdr.agent_name_of(fe), "/clear")
+        cleared = self.herdr.pane(fe)["agent_session"]["value"]
+        self.assertNotEqual(self.member("fe")["session"], cleared, "nothing told Horchestra yet")
+        self.herdr.simulate_restart()
+
+        log = self.restore()
+        self.assertNotIn("could not re-apply", log)
+        self.assertEqual(self.member("fe")["session"], cleared, "team.toml follows the cleared conversation")
+        p = self.herdr.pane(fe)
+        self.assertEqual(p["tokens"].get(hc.TOKEN_ROLE), "fe", "and the map shows it in the team")
+        self.assertEqual(arg_after(self.herdr.launches_of(fe)[-1]["args"], "--agent"), "horchestra-fe")
+
+    def test_one_sync_records_a_cleared_members_conversation(self):
+        fe = self.build_team()
+        hc.call("agent", "prompt", self.herdr.agent_name_of(fe), "/clear")
+        self.herdr.simulate_restart()
+        self.ok("sync")
+        self.assertEqual(self.member("fe")["session"], self.herdr.pane(fe)["agent_session"]["value"])
+
+    def test_a_pane_that_only_shares_the_label_is_still_left_alone(self):
+        fe = self.build_team()
+        recorded = self.member("fe")["session"]
+        self.herdr.panes[fe]["session"] = "someone-elses-conversation"
+        self.herdr.simulate_restart()
+        self.restore()
+        self.assertEqual(self.member("fe")["session"], recorded)
 
     def test_a_failed_restart_leaves_the_member_running_when_it_can(self):
         fe = self.build_team()

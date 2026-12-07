@@ -116,6 +116,20 @@ def call_quiet(*args, timeout=5.0):
         return None
 
 
+def integration_states():
+    """{"claude": "current (v11)", "codex": "not installed", …} from `herdr integration status`; {} when it fails."""
+    try:
+        proc = subprocess.run([HERDR, "integration", "status"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    states = {}
+    for line in proc.stdout.splitlines() if proc.returncode == 0 else ():
+        name, sep, rest = line.partition(":")
+        if sep:
+            states[name.split()[0] if name.split() else ""] = rest.split("(/")[0].strip()
+    return states
+
+
 def get_pane(pane_id):
     return (call("pane", "get", pane_id).get("pane")) or {}
 

@@ -142,6 +142,7 @@ class FakeHerdr:
         self.closed = []  # pane ids closed with `pane close` / `plugin pane close`
         self.tab_renames = []  # (tab_id, label)
         self.notifications = []  # {"title", "body", "sound"}
+        self.integrations = {"claude": "current (v11)", "codex": "current (v8)", "antigravity-cli": "current (v4)"}
         self.sent_keys = []  # (pane_id, [keys])
         self.screen_on_start = None  # what a started agent shows first, e.g. a folder question
         self.injected = []  # [(argv prefix tuple, code, message)] consumed in order
@@ -175,6 +176,9 @@ class FakeHerdr:
         self.calls.append(tuple(args))
         try:
             self._maybe_inject(args)
+            if args[:2] == ["integration", "status"]:  # plain text, as real Herdr prints it
+                out = "".join(f"{name}: {state} (/home/user/hook)\n" for name, state in self.integrations.items())
+                return subprocess.CompletedProcess(argv, 0, out, "")
             if args[:2] == ["pane", "read"]:
                 out = self._pane_read(Args(args[2:]))
                 return subprocess.CompletedProcess(argv, 0, out, "")
@@ -412,14 +416,14 @@ class FakeHerdr:
         pane.update(agent=None, agent_status=None, session=None, name=None, process=SHELL)
         pane["stale_name"] = stale
 
-    def _save_transcript(self, pane):
+    def _save_transcript(self, pane, entry=None):
         if not self.claude_config_dir or pane["agent"] != "claude" or not pane["session"]:
             return
         slug = re.sub(r"[^A-Za-z0-9]", "-", pane["cwd"] or "unknown")
         folder = os.path.join(self.claude_config_dir, "projects", slug)
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, pane["session"] + ".jsonl"), "a") as fh:
-            fh.write("{}\n")
+            fh.write(json.dumps(entry or {}) + "\n")
 
     def _pane_info(self, p):
         info = {
@@ -749,8 +753,10 @@ class FakeHerdr:
         pane = self._resolve_agent(a.pos[0])
         self.prompts.append({"pane_id": pane["pane_id"], "text": a.pos[1], "wait": "--wait" in a.flags})
         if a.pos[1] == "/clear" and pane["agent"] == "claude":
-            pane["session"] = self._new_session()
-            self._save_transcript(pane)
+            before, pane["session"] = pane["session"], self._new_session()
+            # As Claude Code does: the new conversation names the one it was cleared from.
+            self._save_transcript(pane, {"type": "derived-from", "sessionId": pane["session"], "sessions": [
+                {"type": "claude_code_session", "id": before, "via": "clear"}]})
         return {"agent": self._agent_info(pane)}
 
     def _agent_wait(self, a):
@@ -808,5 +814,3 @@ class FakeHerdr:
     def _server_reload_config(self, a):
         return {}
 
-    def _integration_status(self, a):
-        return {"integrations": [{"agent": "claude", "installed": True}]}

@@ -193,7 +193,10 @@ exists. Later, in the project folder:
 After a Herdr restart the team comes back by itself. When the orchestrator has
 quit, `up` resumes its conversation; a member that is not running comes back
 with its conversation on `sync`. A new conversation starts only when none is
-recorded.
+recorded. Conversations are recorded through Herdr's integration for each
+agent (see Requirements); starting an agent whose integration is missing
+prints a warning with the command to install it. A member you `/clear` stays
+on the team: its new conversation is followed.
 
 Then tell it what you want, or just "set up the team". On its first turn it:
 

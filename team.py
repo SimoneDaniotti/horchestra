@@ -18,6 +18,7 @@ import contextlib
 import copy
 import datetime
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -204,7 +205,7 @@ class Space:
         recorded = (self.entry(role) or {}).get("session")
         if not (pane and isinstance(recorded, str) and recorded and session_of(pane) != recorded):
             return False
-        return not self.same_terminal(role, pane)
+        return not (self.same_terminal(role, pane) or cleared_from(session_of(pane), recorded))
 
     def same_terminal(self, role, pane):
         """Whether `pane` is the terminal last recorded for `role` by this team.
@@ -284,6 +285,45 @@ def session_of(pane):
     session = pane.get("agent_session")
     value = session.get("value") if isinstance(session, dict) else None
     return value if isinstance(value, str) and value else None
+
+
+def cleared_from(session, recorded):
+    """Whether Claude conversation `session` began as a /clear of `recorded`, directly or through others.
+
+    Claude Code writes where a conversation came from at its top. Terminal
+    ids do not survive a Herdr restart, so after one this is the only proof
+    that a cleared member is still ours.
+    """
+    import glob
+
+    for _ in range(8):  # a member cleared more often than this is adopted by hand
+        if not session:
+            return False
+        pattern = os.path.join(glob.escape(roles.claude_config_dir()), "projects", "*", f"{glob.escape(session)}.jsonl")
+        session = next((origin for path in glob.glob(pattern) for origin in [_origin(path)] if origin), None)
+        if session == recorded:
+            return True
+    return False
+
+
+def _origin(transcript):
+    """The conversation a Claude transcript says it derives from, or None."""
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
+            for line in itertools.islice(fh, 40):
+                if '"derived-from"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                sessions = entry.get("sessions") if isinstance(entry, dict) and entry.get("type") == "derived-from" else None
+                first = sessions[0] if isinstance(sessions, list) and sessions else None
+                origin = first.get("id") if isinstance(first, dict) else None
+                return origin if isinstance(origin, str) and origin else None
+    except OSError:
+        pass
+    return None
 
 
 def register(team_file):
@@ -441,8 +481,25 @@ def resolve_space(team_file=None, create=False, read_only=False):
 # ---- spawning -----------------------------------------------------------
 
 
+# Herdr's integration for each kind: it reports the conversation id, without which nothing can resume it.
+INTEGRATIONS = {"claude": "claude", "codex": "codex", "agy": "antigravity-cli"}
+
+
+def lost_at_restart(kind):
+    """A warning when Herdr cannot learn this kind's conversation ids, else ''."""
+    integration = INTEGRATIONS.get(kind)
+    state = hc.integration_states().get(integration, "")
+    if not integration or not ("not installed" in state or "outdated" in state):
+        return ""
+    return (f"WARNING: Herdr's {integration} integration is {state}, so this agent's conversation is not recorded "
+            f"and cannot be resumed after a Herdr restart. Ask the human to run `herdr integration install {integration}`.")
+
+
 def start_agent(name, kind, pane_id, args):
     """Start an agent in a fresh shell pane, retrying while the shell boots."""
+    lost = lost_at_restart(kind)
+    if lost:
+        print(lost)
     argv = ["agent", "start", name, "--kind", kind, "--pane", pane_id,
             "--timeout", str(START_TIMEOUT_MS)]
     if args:
@@ -1340,9 +1397,11 @@ def adopt(space, role, pane, log=print):
     entry = space.entry(role)
     session = session_of(pane)
     if entry is not None and session and entry.get("session") != session and (
-            not entry.get("session") or space.same_terminal(role, pane)):
+            not entry.get("session") or space.same_terminal(role, pane)
+            or cleared_from(session, entry["session"])):
         # Fill a missing session, or follow a new one in the role's own
-        # terminal. A label match alone never replaces a recorded session.
+        # terminal or cleared from the recorded one. A label match alone
+        # never replaces a recorded session.
         entry["session"] = session
         space.dirty = True
     if pane.get("label") != LABEL_PREFIX + role:
