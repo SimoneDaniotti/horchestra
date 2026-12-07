@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 
@@ -51,6 +52,24 @@ class WorktreeTest(WorktreeCase):
             self.assertIn("/.worktrees/", fh.read())
         self.assertEqual(git(self.project, "status", "--porcelain", "--untracked-files=no").strip(), "")
         self.assertEqual(git(path, "status", "--porcelain").strip(), "")
+
+    def test_an_antigravity_member_in_a_worktree_can_reach_the_main_checkout_from_its_sandbox(self):
+        self.init_team()
+        fe = self.hire("fe", "frontend", "--worktree", "--kind", "agy")
+        with open(arg_after(self.last_launch(fe)["args"], "--settings")) as fh:
+            allow = json.load(fh)["permissions"]["allow"]
+        root = os.path.realpath(self.project)
+        self.assertIn(f"write_file({os.path.join(root, '.git')})", allow, "git keeps the worktree's records there")
+        self.assertIn(f"read_file({root})", allow, "tools look for the project's files above the worktree")
+        with open(os.path.join(worktree.path_for(self.project, "fe"), ".agents", "agents", "horchestra-fe",
+                               "agent.md")) as fh:
+            self.assertIn("outside the sandbox", fh.read())
+
+    def test_an_antigravity_member_without_a_worktree_gets_no_extra_paths(self):
+        self.init_team()
+        be = self.hire("be", "backend", "--kind", "agy")
+        with open(arg_after(self.last_launch(be)["args"], "--settings")) as fh:
+            self.assertEqual(json.load(fh)["permissions"]["allow"], ["command(horchestra-team)"])
 
     def test_merge_brings_the_members_commits_into_the_integration_branch(self):
         self.init_team()

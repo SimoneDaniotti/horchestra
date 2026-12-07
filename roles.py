@@ -356,10 +356,16 @@ def write_agy_agent_file(team_root, profile, team_context, extra_skills=()):
 AGY_ALWAYS_ALLOW = ("horchestra-team",)
 
 
-def agy_settings(allow=()):
-    """Antigravity session settings allowing commands that start with `allow`."""
+def agy_settings(allow=(), writable=(), readable=()):
+    """Antigravity session settings allowing commands that start with `allow`.
+
+    `writable` and `readable` are folders outside the agent's own that its
+    sandbox must show it: Antigravity mounts only what a rule names.
+    """
     prefixes = dict.fromkeys((*AGY_ALWAYS_ALLOW, *allow))
-    return {"permissions": {"allow": [f"command({p})" for p in prefixes]}}
+    rules = [f"command({p})" for p in prefixes]
+    rules += [f"write_file({p})" for p in writable] + [f"read_file({p})" for p in readable]
+    return {"permissions": {"allow": rules}}
 
 
 def agy_orchestrator_args(team_root, state_dir, key, protocol, skills=(), allow=()):
@@ -373,8 +379,12 @@ def agy_orchestrator_args(team_root, state_dir, key, protocol, skills=(), allow=
 def agy_args(team_root, state_dir, key, profile, team_context, extra_skills=(), agent_root=None,
              allow=()):
     """Launch args for an Antigravity member (before any user `args`)."""
+    # In a worktree, git's records are in the main checkout's .git, and tools
+    # look above the worktree for the project's files (pyproject.toml).
+    root = os.path.realpath(team_root)
+    outside = ([os.path.join(root, ".git")], [root]) if agent_root else ((), ())
     return ["--agent", write_agy_agent_file(agent_root or team_root, profile, team_context, extra_skills),
-            "--settings", write_settings_file(state_dir, key, agy_settings(allow))]
+            "--settings", write_settings_file(state_dir, key, agy_settings(allow, *outside))]
 
 
 def _ours_or_missing(path):

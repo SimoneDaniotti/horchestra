@@ -691,6 +691,10 @@ def team_context(space, role):
                  "run the tests, and commit. Never switch branches and never edit the main checkout; "
                  "the orchestrator reviews your branch and merges it.\n\n")
     kind = entry.get("kind") or space.team.get("default_kind", "claude")
+    if kind == "agy":
+        text += ("Your terminal runs in a sandbox that cannot start `horchestra-team`: run every "
+                 "`horchestra-team` command outside the sandbox from the first try (Horchestra "
+                 "pre-allows it). ")
     text += GLOSSARY_RULE
     text += commit_rule(space.team, kind)
     if git_guard_on(space.team):

@@ -22,6 +22,11 @@
     approvals the cycle has recorded.
   - The verifier runs every check unbroken in its own environment before it
     breaks anything (the prove-checks skill and the verify guide say so).
+  - An Antigravity member in a worktree can use git and read the project's
+    files from inside Antigravity's sandbox: its session settings name the
+    main checkout's `.git` (writable) and the project folder (readable).
+    Antigravity members are told to run `horchestra-team` outside the
+    sandbox, which cannot start it.
 - A member whose conversation was cleared (`/clear`) is still recognised
   after a Herdr restart: Claude Code records which conversation the new one
   came from, and `sync` and the restore follow it. Before, the member kept
