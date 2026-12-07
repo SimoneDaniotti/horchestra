@@ -738,8 +738,8 @@ def verify(state, n, text, now=None):
 
 
 def reopen(state, n, why, now=None):
-    if state["phase"] != "verify":
-        raise CycleError(f"subtasks are reopened in the verify phase (cycle is in {state['phase']})")
+    if state["phase"] not in ("implement", "verify"):
+        raise CycleError(f"subtasks are reopened while implementing or verifying (cycle is in {state['phase']})")
     s = subtask(state, n)
     if s["status"] not in ("done", "verified"):
         raise CycleError(f"subtask {n} is {s['status']}")

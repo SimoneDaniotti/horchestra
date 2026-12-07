@@ -121,7 +121,11 @@ def mark_nudged(root, task_ids, now=None):
                 task["nudged"] = int(time.time() if now is None else now)
 
 
+def brief(text, width=100):
+    """A task's text cut to one short line; `horchestra-team tasks N` prints all of it."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
 def line(task, width=60):
-    text = task.get("text", "")
-    text = text if len(text) <= width else text[: width - 1] + "…"
-    return f"#{task['id']} {task.get('role', '?')}: {text}"
+    return f"#{task['id']} {task.get('role', '?')}: {brief(task.get('text', ''), width)}"

@@ -2487,6 +2487,13 @@ def context_notice(pane):
                             "from plan.md. Tell the human in one line.")
 
 
+HANDOVER_NOTE = os.path.join(".orchestra", "handover.md")  # handovers made while no cycle is open
+
+
+def handover_note(space):
+    return os.path.join(space.root, HANDOVER_NOTE)
+
+
 def cmd_handover(args):
     """The orchestrator's conversation is cleared and a fresh one continues from the plan."""
     space, me = resolve_space(args.file)
@@ -2502,19 +2509,29 @@ def cmd_handover(args):
     if not session:
         raise TeamError("the orchestrator has no recorded session")
     current = team_sessions(space)
-
-    def note(st):
-        cycles.hand_over(st, " ".join(args.text or []))
-        cycles.note_sessions(st, current)
-    state, _ = cycle_edit(space, note)
-    hold_transcripts(space, state)
+    text = " ".join(" ".join(args.text or []).split())
+    if active_cycle(space) is None:
+        # Between cycles there is no plan to carry the note: it goes in a file of its own.
+        if not text:
+            raise TeamError("say what is done and what comes next")
+        os.makedirs(os.path.dirname(handover_note(space)), exist_ok=True)
+        with open(handover_note(space), "a", encoding="utf-8") as fh:
+            fh.write(f"- {cycles.stamp()}: {text}\n")
+        where = HANDOVER_NOTE
+    else:
+        def note(st):
+            cycles.hand_over(st, text)
+            cycles.note_sessions(st, current)
+        state, _ = cycle_edit(space, note)
+        hold_transcripts(space, state)
+        where = cycle_rel_plan(space, state)
     import subprocess
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, "handover.log"), "a") as out:
         subprocess.Popen([sys.executable, os.path.realpath(__file__), "--file", space.team_file, "handover",
                           "--run", session], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
-    print(f"handover noted in {cycle_rel_plan(space, state)}. End your turn now: your conversation is cleared "
-          "when it ends, and a fresh one continues from the plan")
+    print(f"handover noted in {where}. End your turn now: your conversation is cleared "
+          "when it ends, and a fresh one continues from there")
 
 
 def run_handover(space, pane_id, session):
@@ -2548,6 +2565,12 @@ def run_handover(space, pane_id, session):
     save(space.team_file, team)
     state = active_cycle(space)
     if state is None:
+        if os.path.isfile(handover_note(space)):
+            prompt(pane_id, "[horchestra] you are a fresh session of this team's orchestrator; no cycle is open. "
+                            f"Read {HANDOVER_NOTE}: its last line says what is done and next. Then run "
+                            "`horchestra-team status`, `horchestra-team tasks`, `horchestra-team flow` and "
+                            "`horchestra-team retro`, skip the start-of-session greeting, and continue from there. "
+                            "What is not written down is not known: check it, or ask the human.")
         return
     prompt(pane_id, f"[horchestra] you are a fresh session of this team's orchestrator, taking over cycle "
                     f"{state['id']:03d} \"{state['title']}\" in {state['phase']}. Read {cycle_rel_plan(space, state)} "
@@ -4110,6 +4133,16 @@ def apply_decision(space, block, accept):
     return reject_kind(factory.root(), block["key"])
 
 
+def recorded_approvals(space):
+    """One line on what the open cycle has recorded as approved, for a note about a shut gate."""
+    state = active_cycle(space)
+    if state is None:
+        return "No cycle is open."
+    done = [f"{a['phase']} via {a['route']}" for a in state["approvals"]]
+    done += [f"amendment A{a['n']}" for a in state["amendments"] if a.get("approved")]
+    return f"Recorded approvals of this cycle: {', '.join(done) or 'none'}."
+
+
 def approve_answered(space, call):
     """Approve from the orchestrator's transcript: the recorded answer to question `call`."""
     orch = space.pane(ORCHESTRATOR) or {}
@@ -4125,7 +4158,8 @@ def approve_answered(space, call):
                 time.sleep(0.2)
         text, picked = answer
         if picked != gate_question.APPROVE:
-            raise TeamError("the human did not pick Approve; ask what should change")
+            raise TeamError(f"the human picked \"{picked}\"; they did not pick Approve, so ask what should change"
+                            if picked else "the human did not pick Approve; ask what should change")
         state = active_cycle(space)
         if state is None:
             raise TeamError("no open cycle")
@@ -4136,7 +4170,7 @@ def approve_answered(space, call):
         approve_gate(space, {}, state, "question")
     except (TeamError, gate_question.GateQuestionError, cycles.CycleError) as exc:
         if orch.get("agent"):
-            prompt(orch["pane_id"], f"[horchestra] gate still shut: {exc}.")
+            prompt(orch["pane_id"], f"[horchestra] gate still shut: {exc}. {recorded_approvals(space)}")
         raise TeamError(f"not approved: {exc}") from exc
 
 
@@ -4483,6 +4517,7 @@ def cmd_finish(args):
                 cycles.finished(cycle, task["subtask"], evidence)
         except cycles.CycleError as exc:
             raise TeamError(str(exc)) from exc
+    if evidence:
         text = f"{text} (evidence: {evidence})"
     task = tasks.close(space.root, task_id, state, text)
     owner = space.pane(task["role"])
@@ -4517,9 +4552,16 @@ def cmd_cancel(args):
 
 
 def cmd_tasks(args):
-    """List tasks (open and blocked; --all for every task)."""
+    """List tasks (open and blocked; --all for every task), or print one in full."""
     space, _ = resolve_space(args.file, read_only=True)
     board = load_tasks(space)
+    if args.id is not None:
+        task = tasks.find(board, args.id)
+        if task is None:
+            raise TeamError(f"no task #{args.id} (see `horchestra-team tasks --all`)")
+        print(f"#{task['id']} {task.get('role', '?')} {task.get('state', '?')}\n{task.get('text', '')}"
+              + (f"\n-> {task['summary']}" if task.get("summary") else ""))
+        return
     shown = [t for t in board["tasks"] if args.all or t.get("state") in tasks.ACTIVE]
     if args.role:
         shown = [t for t in shown if t.get("role", "").lower() == args.role.lower()]
@@ -4527,8 +4569,10 @@ def cmd_tasks(args):
         print("no open tasks" if not args.all else "no tasks yet")
         return
     for t in shown:
-        extra = f"  -> {t['summary']}" if t.get("summary") else ""
-        print(f"#{t['id']:<4}{t.get('role', '?'):<14}{t.get('state', '?'):<10}{t.get('text', '')}{extra}")
+        extra = f"  -> {tasks.brief(t['summary'])}" if t.get("summary") else ""
+        print(f"#{t['id']:<4}{t.get('role', '?'):<14}{t.get('state', '?'):<10}{tasks.brief(t.get('text', ''))}{extra}")
+    if any(len(t.get("text", "")) > 100 or len(t.get("summary") or "") > 100 for t in shown):
+        print("(cut to one line each; `horchestra-team tasks N` prints task N in full)")
 
 
 # ---- idle-with-open-task notice (Herdr event hook) ----------------------
@@ -4536,6 +4580,8 @@ def cmd_tasks(args):
 NUDGE_GRACE = 3.0  # seconds for a `done` run at the end of the turn to land
 NUDGE_EVERY = 600  # at most one notice per task per this many seconds
 IDLE_STATES = ("idle", "done")
+# Claude Code's footer while a command the agent started in the background has not finished.
+STILL_RUNNING = re.compile(r"\b(\d+ (?:shells?|background tasks?) still running)\b")
 def event_pane_status(raw):
     """(pane_id, agent_status) from HERDR_PLUGIN_EVENT_JSON, or (None, None)."""
     try:
@@ -4639,7 +4685,11 @@ def cmd_hook_status(_args):
         return
     listed = "; ".join(f"#{t['id']} \"{t['text'][:80]}\"" for t in stale)
     first = stale[0]["id"]
-    note = (f"[horchestra] {role} went idle with open task(s): {listed}. Read its output "
+    waiting = STILL_RUNNING.search(hc.read_text(pane_id, lines=15, source="detection"))
+    note = (f"[horchestra] {role} went idle with open task(s): {listed}. "
+            + (f"Its pane shows {waiting.group(1)}, so it may only be waiting for that: nothing to do unless "
+               "it stays so. Otherwise read " if waiting else "Read ")
+            + f"its output "
             f"(`herdr agent read {space.agent_name(role)} --lines 80`), then close the task with "
             f"`horchestra-team done {first} \"<summary>\"` (or `blocked {first} \"<why>\"`), or "
             f"message {role} if it is not finished.")
@@ -4676,7 +4726,7 @@ def cmd_status(args):
             if member and member.get(key):
                 print(f"{'':<14}↳ {key.replace('_', ' ')}: {member[key]}")
         for task in tasks.open_for(board, role, tasks.ACTIVE):
-            print(f"{'':<14}↳ task #{task['id']} {task['state']}: {task['text']}"
+            print(f"{'':<14}↳ task #{task['id']} {task['state']}: {tasks.brief(task['text'])}"
                   + (f" ({task['summary']})" if task.get("summary") else ""))
 
 
@@ -4941,6 +4991,7 @@ def main(argv=None):
     cancel.add_argument("reason", nargs="*")
     cancel.set_defaults(func=cmd_cancel)
     tasks_p = sub.add_parser("tasks", help="list open and blocked tasks")
+    tasks_p.add_argument("id", nargs="?", type=int, help="print this task in full")
     tasks_p.add_argument("--all", action="store_true", help="include done and cancelled tasks")
     tasks_p.add_argument("--role")
     tasks_p.set_defaults(func=cmd_tasks)

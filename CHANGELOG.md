@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- From friction reports (agent-terrarium, cycles 001 and 002):
+  - `cycle reopen N` works in implement as well as verify, so fixes from the
+    orchestrator's review go back to the owner as the same subtask instead
+    of as ad-hoc tasks.
+  - The `--evidence` of `done` and `blocked` is kept and sent to the
+    orchestrator for every task, not only for cycle subtasks.
+  - `merge ROLE` no longer refuses because of files Horchestra itself
+    rewrote in the project checkout (`.orchestra/`, `docs/cycles/`,
+    `team.toml`).
+  - The note that a member went idle with an open task says when its pane
+    shows a shell still running, so the orchestrator need not read the pane
+    to rule out a stall.
+  - `handover` works between cycles: the note goes into
+    `.orchestra/handover.md` and the fresh session is sent there.
+  - `status` and `tasks` print one line per task (100 characters);
+    `tasks N` prints task N in full.
+  - The note "gate still shut" says which answer was received and which
+    approvals the cycle has recorded.
+  - The verifier runs every check unbroken in its own environment before it
+    breaks anything (the prove-checks skill and the verify guide say so).
 - A member whose conversation was cleared (`/clear`) is still recognised
   after a Herdr restart: Claude Code records which conversation the new one
   came from, and `sync` and the restore follow it. Before, the member kept

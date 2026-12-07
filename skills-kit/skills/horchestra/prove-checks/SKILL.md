@@ -7,6 +7,8 @@ A check that passes proves nothing until you have seen it fail. You verify other
 
 Work in a **throwaway checkout**: your own worktree on the owner's branch, or a copy of the data. Never break the owner's checkout, the project's own checkout or the only copy of a file.
 
+Before any break, run every check once, unbroken, in your own environment. What your sandbox blocks, or what another interpreter or machine changes, shows up here, where it cannot be mistaken for a caught break; report it at once.
+
 For each acceptance check in the plan you were given:
 
 1. **Read the real thing.** Open the files or data the check is about. A `done` message is a claim, not evidence.

@@ -113,6 +113,26 @@ class TaskJourneyTest(JourneyCase):
         code, _, err = self.run_team("done", "1", "twice", pane=fe)
         self.assertIn("already done", err)
 
+    def test_the_evidence_of_any_task_reaches_the_orchestrator_and_the_board(self):
+        self.init_team()
+        fe = self.hire("fe", "checkout page")
+        self.ok("done", "1", "all 16 points done", "--evidence", "point 7 deviates: kept the old name", pane=fe)
+        self.assertIn("(evidence: point 7 deviates: kept the old name)", self.herdr.prompts_to(self.orch)[-1])
+        self.assertIn("point 7 deviates", self.board()[0]["summary"])
+
+    def test_status_and_tasks_show_one_line_of_a_long_task(self):
+        self.init_team()
+        long = "Cycle 002, subtask 1: the first line. " + "the whole brief " * 300
+        self.hire("fe", long)
+        for out in (self.ok("status"), self.ok("tasks")):
+            self.assertIn("Cycle 002, subtask 1: the first line.", out)
+            self.assertIn("…", out)
+            self.assertLess(len(out), 1500)
+        self.assertIn("`horchestra-team tasks N`", self.ok("tasks"))
+        whole = self.ok("tasks", "1")
+        self.assertEqual(whole.count("the whole brief"), 300)
+        self.assertIn("no task #9", self.run_team("tasks", "9")[2])
+
     def test_only_the_owner_or_the_orchestrator_closes_a_task(self):
         self.init_team()
         fe = self.hire("fe", "checkout page")
@@ -238,6 +258,17 @@ class IdleNoticeTest(JourneyCase):
         self.clock.now += team.NUDGE_EVERY + 1
         self.fire_hook(fe)
         self.assertEqual(len(self.notes()), 2)
+
+    def test_the_note_says_when_the_member_only_waits_for_its_own_shell(self):
+        self.init_team()
+        fe = self.hire("fe", "checkout page")
+        self.herdr.set_screen(fe, "Running the suite in the background.\n\n> \n  1 shell still running\n")
+        self.fire_hook(fe)
+        self.assertIn("Its pane shows 1 shell still running, so it may only be waiting", self.notes()[0])
+        self.clock.now += team.NUDGE_EVERY + 1
+        self.herdr.set_screen(fe, "Done.\n\n> \n")
+        self.fire_hook(fe)
+        self.assertNotIn("still running", self.notes()[1])
 
     def test_a_failed_delivery_is_retried_on_the_next_idle(self):
         self.init_team()

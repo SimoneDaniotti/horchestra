@@ -98,6 +98,9 @@ def ensure(root, role, base):
     return path
 
 
+OWN_RECORDS = (".orchestra/", "docs/cycles/", "team.toml")  # what Horchestra writes in the project checkout
+
+
 def dirty(path):
     """Uncommitted changes in a checkout (untracked files included)."""
     return [l for l in git(path, "status", "--porcelain").stdout.splitlines() if l.strip()]
@@ -114,8 +117,10 @@ def merge(root, role, into, message):
     if current_branch(root) != into:
         raise WorktreeError(f"the project checkout is on {current_branch(root) or 'a detached HEAD'}, "
                             f"not {into}: run `git switch {into}` there first")
+    # Horchestra rewrites its own records at every done and assign; git still
+    # refuses the merge itself when the member's branch changes one of them.
     tracked = [l for l in git(root, "status", "--porcelain", "--untracked-files=no").stdout.splitlines()
-               if l.strip()]
+               if l.strip() and not l[3:].strip('"').startswith(OWN_RECORDS)]
     if tracked:
         raise WorktreeError(f"the project checkout has uncommitted changes; commit or stash them first "
                             f"({len(tracked)} file{'s' * (len(tracked) != 1)})")

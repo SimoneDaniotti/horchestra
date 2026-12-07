@@ -118,6 +118,21 @@ class HandoverTest(JourneyCase):
         with open(cycles.plan_path(self.project, self.cyc())) as fh:
             self.assertIn("1 verified; 2 is next", fh.read())
 
+    def test_between_cycles_a_fresh_session_takes_over_from_a_note(self):
+        with cycles.editing(self.project, 1) as st:
+            cycles.set_phase(st, "closed")
+        self.assertIn("say what is done", self.refused("handover"))
+        old = self.session()
+        with mock.patch("subprocess.Popen"):
+            self.assertIn(".orchestra/handover.md", self.ok("handover", "cycle 001 closed;", "retro is next"))
+        self.ok("handover", "--run", old)
+        self.assertNotEqual(self.session(), old)
+        brief = self.herdr.prompts_to(self.orch)[-1]
+        self.assertIn("no cycle is open", brief)
+        self.assertIn(".orchestra/handover.md", brief)
+        with open(os.path.join(self.project, ".orchestra", "handover.md")) as fh:
+            self.assertIn("cycle 001 closed; retro is next", fh.read())
+
     def test_nothing_is_cleared_while_the_orchestrator_is_busy_or_someone_types(self):
         self.implement()
         old = self.session()

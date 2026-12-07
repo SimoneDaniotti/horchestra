@@ -63,6 +63,21 @@ class WorktreeTest(WorktreeCase):
         self.assertIn("🔀 merge: fe work from horchestra/fe", git(self.project, "log", "-1", "--format=%s"))
         self.assertIn("nothing that is not already on main", self.ok("merge", "fe"))
 
+    def test_merge_is_not_stopped_by_what_horchestra_itself_wrote(self):
+        self.init_team()
+        self.hire("fe", "frontend", "--worktree")
+        git(self.project, "add", ".orchestra", "team.toml")
+        git(self.project, "commit", "-qm", "team state")
+        self.member_commit("fe", "ui.py", "ui\n")
+        self.ok("assign", "fe", "more")  # rewrites .orchestra/tasks.json, now tracked
+        self.assertIn(".orchestra/tasks.json", git(self.project, "status", "--porcelain", "--untracked-files=no"))
+        self.assertIn("merged 1 commit", self.ok("merge", "fe"))
+
+        self.member_commit("fe", "more.py", "x\n")
+        with open(os.path.join(self.project, "app.py"), "w") as fh:
+            fh.write("my own edit\n")
+        self.assertIn("uncommitted changes; commit or stash them first (1 file)", self.run_team("merge", "fe")[2])
+
     def test_merge_refuses_conflicts_dirty_work_and_the_wrong_branch(self):
         self.init_team()
         self.hire("fe", "frontend", "--worktree")

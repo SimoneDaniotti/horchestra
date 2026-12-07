@@ -515,7 +515,7 @@ Work goes out as numbered tasks and comes back closed:
 horchestra-team assign fe "add a coupon field"     # orchestrator: records and sends task #2
 horchestra-team done 2 "coupon field added"        # member: closes it and tells the orchestrator
 horchestra-team blocked 2 "need the API keys"      # member: cannot finish
-horchestra-team tasks [--all]                      # open and blocked tasks (or every task)
+horchestra-team tasks [N] [--all]                  # open and blocked tasks, one line each (N: that task in full)
 horchestra-team cancel 2 "postponed"               # orchestrator
 ```
 
@@ -654,7 +654,8 @@ full, Horchestra tells it once to run `horchestra-team handover "<done; next>"`.
 The note goes into plan.md, its conversation is cleared (`/clear`, in the same
 pane) and a fresh session continues from the plan. The old conversation stays
 on disk for the retro. Nothing is cleared while it is busy, asks you something,
-or you are typing. The window is taken as 1M tokens; set `context_window` under
+or you are typing. Between cycles (say, before a retro) a handover works too:
+its note goes into `.orchestra/handover.md`. The window is taken as 1M tokens; set `context_window` under
 `[orchestrator]` in team.toml for another.
 
 Cycles started before these rules keep the ones they were planned with.

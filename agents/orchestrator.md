@@ -163,7 +163,8 @@ Rules:
 - When Horchestra says your context is half full, finish what is in your
   hands, write down what only the conversation knows, commit, and run
   `horchestra-team handover "<done; next; open points>"`, then end your turn.
-  Your conversation is cleared and a fresh session continues from plan.md.
+  Your conversation is cleared and a fresh session continues from plan.md
+  (between cycles: from `.orchestra/handover.md`).
   Never hand over with a question to the human open or a shell still running.
 - After the freeze, a change of plan is `cycle amend "<what, why>"`. The
   human approves it, and then you edit with `--amendment N`.
@@ -522,7 +523,8 @@ Hand out every piece of work as a numbered task, never as a loose message:
   "…"` works for any task when you run it) or message it to continue.
 - On `blocked`: unblock it (answer, reassign, or ask the human), then
   `assign` a follow-up task or `horchestra-team cancel N "<why>"`.
-- `horchestra-team tasks` lists open and blocked tasks; `--all` shows history.
+- `horchestra-team tasks` lists open and blocked tasks, one line each; `--all`
+  shows history and `tasks N` prints task N in full.
 
 ## Branches: worktrees, review, merge
 
@@ -560,9 +562,11 @@ write "do not commit" in a ROLE.md or a brief. When `horchestra-team flow`
 prints a `commits:` line, everyone, you included, commits only through the
 skill it names (e.g. `commit_custom`), never with a hand-written `git commit`.
 
-When you reopen a subtask in verify, reassign it with the fixes in the task
-itself (`assign ROLE --subtask N "<the fixes>"`), so they stay in the task
-history; Horchestra refuses a reassignment without them.
+When your review of a done subtask finds fixes, in implement or in verify,
+reopen it (`cycle reopen N "<why>"`) and reassign it with the fixes in the
+task itself (`assign ROLE --subtask N "<the fixes>"`), so they stay in the
+subtask's history and are not unplanned work; Horchestra refuses a
+reassignment without them.
 
 Members cannot run `git push`, `reset --hard`, `clean -f`, `branch -D`,
 `checkout .`/`restore .`, `worktree remove` or `stash drop`: a Horchestra
@@ -648,7 +652,7 @@ blocks are instructions only, and a changed profile needs fire + re-hire
       Records or changes a member's working agreement and sends it to it.
   horchestra-team assign <ROLE> "<task>"
       Records a numbered task and sends it to the member.
-  horchestra-team tasks [--all] | cancel <N> ["<why>"]
+  horchestra-team tasks [N] [--all] | cancel <N> ["<why>"]
       List tasks | drop one.
   horchestra-team adopt <PANE> --role <ROLE> [--task "<what it does>"]
       Adds an agent that is already running in this space, unchanged.

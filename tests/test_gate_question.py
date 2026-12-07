@@ -106,6 +106,12 @@ class GateQuestionTest(JourneyCase):
         self.assertEqual(self.cyc()["approvals"], [])
         self.assertTrue([p for p in self.herdr.prompts_to(self.orch) if "gate still shut" in p])
 
+    def test_the_note_about_a_shut_gate_says_what_was_answered_and_what_is_recorded(self):
+        self.answer(self.ask(), label="Not yet")
+        note = [p for p in self.herdr.prompts_to(self.orch) if "gate still shut" in p][-1]
+        self.assertIn('the human picked "Not yet"', note)
+        self.assertIn("Recorded approvals of this cycle: none", note)
+
     def test_a_plan_changed_after_the_question_is_not_approved(self):
         given = self.ask()
         fill(self.project, self.cyc(), decisions="d2 something else")

@@ -301,5 +301,37 @@ class ApproveRoutesTest(JourneyCase):
         self.assertEqual(cycles.active(self.project)["approvals"][0]["route"], "map")
 
 
+class ReworkInImplementTest(JourneyCase):
+    """A done subtask whose review finds fixes goes back to its owner as the same subtask."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_team()
+        self.econ = self.hire("econ", "warm-up")
+        self.ok("done", "1", "ok", pane=self.econ)
+        self.ok("cycle", "start", "q")
+        for files in ("out/*", "more/*"):
+            self.ok("cycle", "subtask", "add", "--owner", "econ", "--files", files, "--deliverable", "rows",
+                    "--check", "tests")
+        for n in ("1", "2"):
+            self.ok("cycle", "agree", n, pane=self.econ)
+        self.ok("cycle", "review", *REVIEWED)
+        fill(self.project, cycles.active(self.project), goal="g", decisions="d", team="econ")
+        mappane = self.herdr.root_pane(self.herdr.add_tab(self.ws, "map"))
+        self.ok("cycle", "approve", pane=mappane)
+        self.ok("assign", "econ", "--subtask", "1")
+        self.ok("done", "2", "rows written", "--evidence", "pytest: 3 passed", pane=self.econ)
+
+    def test_a_done_subtask_is_reopened_and_assigned_again_while_implementing(self):
+        state = cycles.active(self.project)
+        self.assertEqual((state["phase"], cycles.subtask(state, 1)["status"]), ("implement", "done"))
+        self.ok("cycle", "reopen", "1", "the review found two fixes")
+        self.assertEqual(cycles.subtask(cycles.active(self.project), 1)["status"], "reopened")
+        self.assertIn("assigned to econ", self.ok("assign", "econ", "--subtask", "1", "fix a and b"))
+
+    def test_a_subtask_that_was_never_done_is_not_reopened(self):
+        self.assertIn("subtask 2 is agreed", self.run_team("cycle", "reopen", "2", "why")[2])
+
+
 if __name__ == "__main__":
     unittest.main()
