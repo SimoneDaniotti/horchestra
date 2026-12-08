@@ -1200,6 +1200,35 @@ def refuse_unenforced(member, kind=None):
                         "member; drop them or use --kind claude")
 
 
+def note_dead_rules(allow):
+    """Say which `agy_allow` entries Antigravity can match against no command."""
+    for prefix in roles.agy_dead_rules(allow):
+        print(f"note: the agy_allow entry `{prefix}` matches no command: Antigravity matches whole words, "
+              f"so name the script itself, such as `bash tools/check.sh`")
+
+
+def check_command_notes(space, n):
+    """Notes on subtask `n`'s check command: the commands in it an Antigravity member would ask the human about.
+
+    Its owner runs it at `done` and a verifier runs it in the proof.
+    """
+    subtask = next((s for s in active_cycle(space)["subtasks"] if s["n"] == n), None)
+    command = (subtask or {}).get("check_cmd")
+    notes = []
+    for member in space.team.get("member", []) if command else []:
+        kind = member.get("kind") or space.team.get("default_kind", "claude")
+        if kind != "agy" or not (is_verifier(member) or member["role"] == subtask["owner"]):
+            continue
+        allowed = roles.agy_prefixes(agy_allow(space.team, member), bool(member.get("worktree")))
+        asked = roles.agy_unallowed(command, allowed)
+        if asked:
+            notes.append(f"note: {member['role']} (Antigravity) may stop on a permission prompt for the check "
+                         f"command of subtask {n}: `{asked[0]}` is not on its allow list. Start every command in "
+                         f"it with an allowed prefix (a script such as `bash tools/check.sh {n}`, listed in "
+                         f"`agy_allow`), or the human answers each run")
+    return notes
+
+
 def member_args(space, member, profile):
     """Launch args for a member (before any resume args)."""
     args = [str(a) for a in member.get("args", [])]
@@ -1208,6 +1237,7 @@ def member_args(space, member, profile):
     # A worktree member's agent looks for its agent file in its own checkout.
     agent_root = worktree.path_for(space.root, member["role"]) if member.get("worktree") else None
     if kind == "agy":
+        note_dead_rules(agy_allow(space.team, member))
         try:
             return roles.agy_args(space.root, STATE_DIR, space.agent_name(member["role"]), profile,
                                   team_context(space, member["role"]),
@@ -4299,6 +4329,7 @@ def _cycle(args):
                 st, args.owner, args.deliverable, args.check, needs or (), args.amendment, args.check_cmd,
                 files or ()))
             print(f"subtask {n} added ({args.owner}, proposed)")
+            args.n = n
         elif args.n is None:
             raise TeamError(f"`cycle subtask {args.op}` needs the subtask number")
         elif args.op == "edit":
@@ -4310,6 +4341,8 @@ def _cycle(args):
             cycle_edit(space, lambda st: cycles.remove_subtask(st, args.n))
             print(f"subtask {args.n} removed")
         if args.op != "rm":
+            for note in check_command_notes(space, args.n):
+                print(note)
             for a, b, path in cycles.file_conflicts(active_cycle(space)["subtasks"]):
                 print(f"note: subtasks {a} and {b} both write {path}; split it, or let one need the other")
     elif action == "review":

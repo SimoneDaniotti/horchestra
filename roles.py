@@ -41,6 +41,7 @@ only. A conversation keeps the agent it started with, so `agy --conversation
 import json
 import os
 import re
+import shlex
 
 ROLES_DIR = os.path.join(".orchestra", "roles")
 AGENT_PREFIX = "horchestra-"
@@ -353,17 +354,62 @@ def write_agy_agent_file(team_root, profile, team_context, extra_skills=()):
 # (`horchestra-team done`, `message`), which would stall every report. It also
 # asks whenever its safety check cannot run (e.g. the checking model is out of
 # capacity), so team.toml's `agy_allow` prefixes skip that check too.
-AGY_ALWAYS_ALLOW = ("horchestra-team",)
+# `unset` is there because a rule covers one command of a chain, and check
+# commands often start with `unset VAR;`.
+AGY_ALWAYS_ALLOW = ("horchestra-team", "unset")
+# What a member with its own worktree does there for every task. Still asked
+# for: push, reset, clean, branch and checkout.
+AGY_WORKTREE_ALLOW = ("git status", "git diff", "git log", "git show", "git rev-parse",
+                      "git add", "git commit", "git merge")
+_CHAIN = {";", "&&", "||", "|", "&", "|&"}
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 
 
-def agy_settings(allow=(), writable=(), readable=()):
+def agy_prefixes(allow=(), worktree=False):
+    """Every command prefix an Antigravity agent runs without asking."""
+    return list(dict.fromkeys((*AGY_ALWAYS_ALLOW, *(AGY_WORKTREE_ALLOW if worktree else ()), *allow)))
+
+
+def agy_unallowed(command, prefixes):
+    """The commands chained in `command` that no prefix covers.
+
+    As Antigravity 1.5.25 matched in a live test: a rule's words must be the
+    command's first words, whole (`bash tools/` does not cover
+    `bash tools/x.sh`), after any leading `VAR=value`; and each command of a
+    chain needs a rule of its own.
+    """
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:  # an unclosed quote
+        return [command]
+    rules = [p.split() for p in prefixes]
+    parts, words = [], []
+    for token in [*tokens, ";"]:
+        if token not in _CHAIN:
+            words.append(token)
+            continue
+        while words and _ASSIGNMENT.match(words[0]):
+            words.pop(0)
+        if words and not any(words[:len(rule)] == rule for rule in rules):
+            parts.append(" ".join(words))
+        words = []
+    return parts
+
+
+def agy_dead_rules(prefixes):
+    """The prefixes that can match no command: a rule matches whole words, so not the start of a path."""
+    return [p for p in prefixes if p.rstrip().endswith("/")]
+
+
+def agy_settings(allow=(), writable=(), readable=(), worktree=False):
     """Antigravity session settings allowing commands that start with `allow`.
 
     `writable` and `readable` are folders outside the agent's own that its
     sandbox must show it: Antigravity mounts only what a rule names.
     """
-    prefixes = dict.fromkeys((*AGY_ALWAYS_ALLOW, *allow))
-    rules = [f"command({p})" for p in prefixes]
+    rules = [f"command({p})" for p in agy_prefixes(allow, worktree)]
     rules += [f"write_file({p})" for p in writable] + [f"read_file({p})" for p in readable]
     return {"permissions": {"allow": rules}}
 
@@ -384,7 +430,8 @@ def agy_args(team_root, state_dir, key, profile, team_context, extra_skills=(), 
     root = os.path.realpath(team_root)
     outside = ([os.path.join(root, ".git")], [root]) if agent_root else ((), ())
     return ["--agent", write_agy_agent_file(agent_root or team_root, profile, team_context, extra_skills),
-            "--settings", write_settings_file(state_dir, key, agy_settings(allow, *outside))]
+            "--settings", write_settings_file(state_dir, key,
+                                               agy_settings(allow, *outside, worktree=bool(agent_root)))]
 
 
 def _ours_or_missing(path):

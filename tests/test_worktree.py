@@ -69,7 +69,7 @@ class WorktreeTest(WorktreeCase):
         self.init_team()
         be = self.hire("be", "backend", "--kind", "agy")
         with open(arg_after(self.last_launch(be)["args"], "--settings")) as fh:
-            self.assertEqual(json.load(fh)["permissions"]["allow"], ["command(horchestra-team)"])
+            self.assertEqual(json.load(fh)["permissions"]["allow"], ["command(horchestra-team)", "command(unset)"])
 
     def test_merge_brings_the_members_commits_into_the_integration_branch(self):
         self.init_team()

@@ -86,7 +86,7 @@ class LaunchTest(unittest.TestCase):
                 args = roles.agy_args(root, state, "proj-slides", profile, "You are on a team.")
                 self.assertEqual(args[:3], ["--agent", "horchestra-slides", "--settings"])
                 with open(args[3]) as fh:
-                    self.assertEqual(json.load(fh)["permissions"]["allow"], ["command(horchestra-team)"])
+                    self.assertEqual(json.load(fh)["permissions"]["allow"], ["command(horchestra-team)", "command(unset)"])
             with open(os.path.join(root, ".agents", "agents", "horchestra-slides", "agent.md")) as fh:
                 agent = fh.read()
             front, body = agent.split("\n---\n", 1)

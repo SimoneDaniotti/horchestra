@@ -289,7 +289,8 @@ class AgyOrchestratorTest(unittest.TestCase):
             args = team.orchestrator_args(self.space, self.space.team)
         with open(args[3]) as fh:
             self.assertEqual(json.load(fh)["permissions"]["allow"],
-                             ["command(horchestra-team)", "command(uv run)", "command(ls)", "command(make)"])
+                             ["command(horchestra-team)", "command(unset)", "command(uv run)", "command(ls)",
+                              "command(make)"])
 
     def test_agy_allow_must_be_command_prefixes(self):
         for bad in ("uv run", ["uv run", 3], [""], ["rm)"]):
