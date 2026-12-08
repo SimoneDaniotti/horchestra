@@ -694,7 +694,10 @@ def team_context(space, role):
     if kind == "agy":
         text += ("Your terminal runs in a sandbox that cannot start `horchestra-team`: run every "
                  "`horchestra-team` command outside the sandbox from the first try (Horchestra "
-                 "pre-allows it). ")
+                 "pre-allows it). The sandbox also blocks every network connection, 127.0.0.1 "
+                 "included, and no setting opens it: when a command needs a local server and fails "
+                 "with \"Operation not permitted\", run that same command again outside the sandbox, "
+                 "and say in your report which commands ran there. ")
     text += GLOSSARY_RULE
     text += commit_rule(space.team, kind)
     if git_guard_on(space.team):

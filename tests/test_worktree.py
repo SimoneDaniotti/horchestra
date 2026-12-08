@@ -63,7 +63,9 @@ class WorktreeTest(WorktreeCase):
         self.assertIn(f"read_file({root})", allow, "tools look for the project's files above the worktree")
         with open(os.path.join(worktree.path_for(self.project, "fe"), ".agents", "agents", "horchestra-fe",
                                "agent.md")) as fh:
-            self.assertIn("outside the sandbox", fh.read())
+            body = fh.read()
+        self.assertIn("outside the sandbox", body)
+        self.assertIn("127.0.0.1", body, "a test that needs a local server fails inside the sandbox")
 
     def test_an_antigravity_member_without_a_worktree_gets_no_extra_paths(self):
         self.init_team()
