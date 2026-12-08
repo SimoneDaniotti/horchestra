@@ -1294,7 +1294,9 @@ def quit_agent(pane_id, seconds=20.0):
 
 
 def respawn(space, role, force=False, log=print):
-    """Restart a Claude agent in place with its current profile, keeping its conversation.
+    """Restart a Claude or Antigravity agent in place, keeping its conversation.
+
+    Claude takes its current profile; Antigravity only its permission rules.
 
     `claude --resume <session> --system-prompt-snapshot off` rebuilds the system
     prompt from the new --agent / --settings / --add-dir instead of reusing the
@@ -1310,11 +1312,8 @@ def respawn(space, role, force=False, log=print):
     if not pane.get("agent"):
         raise TeamError(f"{role} has no running agent to respawn; use `sync` to start it")
     kind = entry.get("kind") or space.team.get("default_kind", "claude")
-    if kind == "agy":
-        raise TeamError(f"an Antigravity conversation keeps the profile it started with, so respawn "
-                        f"cannot apply one; fire and re-hire {role} to start it with its profile")
-    if kind != "claude" or pane.get("agent") != "claude":
-        raise TeamError(f"{role} is not a Claude agent; respawn only supports Claude")
+    if kind not in ("claude", "agy") or pane.get("agent") != kind:
+        raise TeamError(f"{role} is not a Claude or Antigravity agent; respawn supports only those")
     session = session_of(pane) or entry.get("session")
     if not session:
         raise TeamError(f"{role} has no recorded session id to resume")
@@ -1326,25 +1325,34 @@ def respawn(space, role, force=False, log=print):
     else:
         profile = load_profile(space, entry)
         launch = member_args(space, entry, profile)
-    args = ["--resume", session, "--system-prompt-snapshot", "off", *launch]
+    if kind == "agy":
+        args = ["--conversation", session, *launch]
+    else:
+        args = ["--resume", session, "--system-prompt-snapshot", "off", *launch]
     # Decide the name while the agent still runs: once it has quit, nothing
     # holds the plain name any more and a pre-hash team would be renamed.
     name = space.agent_name(role)
     log(f"respawning {role} in {pane['pane_id']}…")
     quit_agent(pane["pane_id"])
     try:
-        start_agent(name, "claude", pane["pane_id"], args)
+        start_agent(name, kind, pane["pane_id"], args)
     except TeamError as exc:
         if not name_stuck_on(name, pane["pane_id"]):
-            raise TeamError(f"{exc}. {after_failed_start(space, role, name, pane, session)}") from exc
+            after = (after_failed_start(space, role, name, pane, session) if kind == "claude" else
+                     f"{role} is stopped and its conversation is kept; `horchestra-team sync` resumes it")
+            raise TeamError(f"{exc}. {after}") from exc
         # Herdr kept the name on this pane after its agent exited. Never
         # leave the role without its agent: start it in a fresh pane and
         # close the dead one, which releases the name.
         log(f"{name} is still bound to the empty pane {pane['pane_id']}; moving {role} to a fresh pane")
         pane = move_to_fresh_pane(space, role, pane)
-        start_agent(name, "claude", pane["pane_id"], args)
+        start_agent(name, kind, pane["pane_id"], args)
     remember_name(space, role, name)
-    if not is_orch:
+    if kind == "agy":
+        # Seen with agy 1.5.25: a resumed conversation takes the new --settings, and keeps its agent.
+        log(f"{role} has its current permission rules and sandbox paths; its profile stays the one its "
+            f"conversation started with (fire and re-hire to change that)")
+    elif not is_orch:
         entry.pop("adopted", None)
         entry["profile_applied"] = True
     save(space.team_file, space.team)

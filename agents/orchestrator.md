@@ -637,8 +637,9 @@ profile to a running Claude member (including adopted ones) without losing
 its conversation, run `horchestra-team respawn <ROLE>` when it is idle: it
 restarts the agent in place on the same conversation with its profile.
 Antigravity members (`--kind agy`) get the same profile at hire, but skill
-blocks are instructions only, and a changed profile needs fire + re-hire
-(respawn cannot apply it to an existing agy conversation).
+blocks are instructions only, and a changed profile needs fire + re-hire.
+For an agy member, respawn applies only its permission rules (`agy_allow`)
+and sandbox paths, in the same conversation.
 
 ## Commands
 

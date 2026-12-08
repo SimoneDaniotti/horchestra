@@ -5,6 +5,7 @@ from tests import helpers  # noqa: F401
 from tests.test_journeys import arg_after
 from tests.test_worktree import WorktreeCase
 import roles
+import team
 
 
 class MatchingTest(unittest.TestCase):
@@ -59,3 +60,19 @@ class AllowListTest(WorktreeCase):
         self.init_team()
         _, out, err = self.run_team("hire", "ver", "--task", "verify", "--kind", "agy", "--agy-allow", "bash tools/")
         self.assertIn("`bash tools/` matches no command", out + err)
+
+    def test_respawn_gives_an_antigravity_member_its_new_rules_in_the_same_conversation(self):
+        self.init_team()
+        fe = self.hire("fe", "frontend", "--kind", "agy")
+        session = self.member("fe")["session"]
+        data = self.team_data()
+        data["member"][0]["agy_allow"] = ["uv run"]
+        team.save(self.team_file, data)
+        out = self.ok("respawn", "fe")
+        self.assertIn("its profile stays the one its conversation started with", out)
+        launch = self.last_launch(fe)
+        self.assertEqual(launch["args"][:2], ["--conversation", session])
+        self.assertIn("command(uv run)", self.allow_of(fe))
+        p = self.herdr.pane(fe)
+        self.assertEqual((p["agent"], p["agent_session"]["value"]), ("agy", session), "same conversation")
+        self.assertEqual(self.member("fe")["session"], session)

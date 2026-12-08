@@ -427,8 +427,8 @@ the member still sees the project's own rules and skills. Antigravity has no
 per-session skill block, so `deny_skills` and `only_skills` are instructions
 only for these members. A conversation keeps the profile it started with:
 Herdr restarts and `reopen` resume it (`agy --conversation <id>`) with its
-profile intact, but `respawn` cannot apply a changed one, so fire and re-hire
-the member instead. `args` may not contain `--agent`, `--conversation` or
+profile intact. `respawn` gives it its current permission rules and sandbox
+paths, but cannot apply a changed profile: fire and re-hire the member for that. `args` may not contain `--agent`, `--conversation` or
 `--continue`/`-c`.
 
 Antigravity's auto mode asks you before a command whenever its safety check
@@ -454,9 +454,9 @@ worktree is also allowed `git status`, `diff`, `log`, `show`, `rev-parse`,
 that its owner or a verifier on Antigravity would ask about, `cycle subtask
 add` says so: give the check one short script and list it here.
 
-The list is passed with `--settings` at each start, so a Herdr restart
-applies a change; `horchestra-team respawn` does not work for an agy
-member. Keep the rest of `git` off the list: for agy agents the git guard
+The list is passed with `--settings` at each start, so `horchestra-team
+respawn <role>` (or a Herdr restart) applies a change in the same
+conversation. Keep the rest of `git` off the list: for agy agents the git guard
 is an instruction only.
 
 Other agent kinds get the same instructions in their first message.
@@ -490,8 +490,10 @@ quits the member's Claude session and restarts it in the same pane with
 flags. It keeps its whole conversation and gains the role instructions,
 skills, and deny rules. Use it after adopting an agent, after editing a
 ROLE.md, or with `--all` for the whole team. Wait until the member is idle
-(or pass `--force`). Claude only (an Antigravity conversation keeps the
-profile it started with); it takes a few seconds per member.
+(or pass `--force`). It takes a few seconds per member. An Antigravity
+member is restarted the same way (`agy --conversation <id>`) but keeps the
+profile its conversation started with: it gains only its current permission
+rules and sandbox paths.
 
 ### Onboarding: when to call a member, how it gets work, when it reports
 

@@ -726,6 +726,8 @@ class FakeHerdr:
             for flag in ("--resume", "-r"):
                 if flag in args and args.index(flag) + 1 < len(args):
                     return args[args.index(flag) + 1]
+        if kind == "agy" and "--conversation" in args[:-1]:
+            return args[args.index("--conversation") + 1]
         if kind == "codex" and args[:1] == ["resume"] and len(args) > 1:
             return args[-1]
         return None
