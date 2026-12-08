@@ -435,16 +435,29 @@ Antigravity's auto mode asks you before a command whenever its safety check
 cannot run (for example when the checking model is out of capacity), which
 stalls the agent until you answer. Commands listed in `agy_allow` skip that
 check: set it at the top of team.toml for every agy agent, or on one member
-or the orchestrator for that agent only. Each entry is a command prefix;
-`horchestra-team` is always allowed.
+or the orchestrator for that agent only.
 
 ```toml
-agy_allow = ["uv run", "ls", "git status", "git diff", "git log"]
+agy_allow = ["uv run", "ls", "bash tools/check.sh"]
 ```
 
-The list is passed with `--settings` at each start, so `horchestra-team
-respawn <role>` (or a Herdr restart) applies a change. Keep `git` itself off
-the list: for agy agents the git guard is an instruction only.
+How Antigravity matches an entry:
+
+- An entry is the first words of a command, each one whole. `bash tools/`
+  covers nothing; `bash tools/check.sh` covers `bash tools/check.sh 3`.
+- A leading `VAR=value` is skipped.
+- In a chain (`a && b`, `a; b`, `a | b`) every command needs an entry.
+
+`horchestra-team` and `unset` are always allowed. A member with its own
+worktree is also allowed `git status`, `diff`, `log`, `show`, `rev-parse`,
+`add`, `commit` and `merge`. When a subtask's check command holds a command
+that its owner or a verifier on Antigravity would ask about, `cycle subtask
+add` says so: give the check one short script and list it here.
+
+The list is passed with `--settings` at each start, so a Herdr restart
+applies a change; `horchestra-team respawn` does not work for an agy
+member. Keep the rest of `git` off the list: for agy agents the git guard
+is an instruction only.
 
 Other agent kinds get the same instructions in their first message.
 Horchestra rewrites `.claude/agents/horchestra-<role>.md` only
