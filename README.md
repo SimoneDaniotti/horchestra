@@ -98,6 +98,7 @@ through four phases. The map shows where it is:
 - [The map](#the-map)
 - [Teams](#teams)
   - [Role profiles: each member's own instructions and skills](#role-profiles-each-members-own-instructions-and-skills)
+  - [The hire card: model, effort, skills and MCPs of each member](#the-hire-card-model-effort-skills-and-mcps-of-each-member)
   - [Onboarding: when to call a member, how it gets work, when it reports](#onboarding-when-to-call-a-member-how-it-gets-work-when-it-reports)
   - [Tasks](#tasks)
   - [Status lines and "needs you"](#status-lines-and-needs-you)
@@ -333,6 +334,7 @@ session = "a3ff62c9-…"
 | `horchestra-team scan` | list running agents in the space that are not on the team |
 | `horchestra-team adopt <pane> --role R [--task T]` | add a running agent, unchanged |
 | `horchestra-team hire R --kind K --task T [--profile P] [--only-skill S] [--uses-skill S] [--deny-skill S]` | add a member: own tab named after the role, start the agent with its role profile, send its brief |
+| `horchestra-team card [R]` | show the hire card of one member or of all: goal, agent, model, effort, skills, MCPs |
 | `horchestra-team fire R` | remove a member from team.toml and close its pane (refused for `orchestrator`; see below) |
 | `horchestra-team status` | show the team, with each member's latest reported line |
 | `horchestra-team message R "text"` | send a message to a team agent by role (e.g. `orchestrator`); queued if it is busy |
@@ -494,6 +496,32 @@ ROLE.md, or with `--all` for the whole team. Wait until the member is idle
 member is restarted the same way (`agy --conversation <id>`) but keeps the
 profile its conversation started with: it gains only its current permission
 rules and sandbox paths.
+
+### The hire card: model, effort, skills and MCPs of each member
+
+The orchestrator chooses each member's model and effort for its work, the
+lightest that can do it well, and `hire` ends with a card that the
+orchestrator shows you:
+
+```
+Hire card: fe
+  goal    Builds the viewer
+  agent   Claude Code
+  model   sonnet
+  effort  high
+  skills  must use tdd; blocked: prototype
+  MCPs    none
+```
+
+```sh
+horchestra-team hire fe --task "..." --model sonnet --effort high --goal "Builds the viewer"
+horchestra-team card        # every member's card; `card fe` for one
+```
+
+A model or effort that was not chosen shows as the agent's default. For a
+Claude member that is the default of your own Claude Code. To change a
+choice, edit the member's `args` in team.toml and run `horchestra-team
+respawn <role>`. `--effort` works for Claude and Antigravity members.
 
 ### Onboarding: when to call a member, how it gets work, when it reports
 
