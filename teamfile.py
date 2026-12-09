@@ -30,7 +30,7 @@ RESERVED_AGY_FLAGS = frozenset({"--agent", "--settings", "--conversation", "--co
 # pasted into their first message.
 PROFILE_KINDS = ("claude", "agy")
 STRING_FIELDS = ("role", "kind", "task", "session", "cwd", "profile", "reports_to", "brief",
-                 "call_when", "handoff", "reporting", "agent_name", "memory", "factory")
+                 "call_when", "handoff", "reporting", "agent_name", "memory", "factory", "goal")
 SKILL_FIELDS = ("uses_skills", "only_skills", "deny_skills")
 
 

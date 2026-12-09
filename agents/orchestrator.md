@@ -277,6 +277,19 @@ When you staff a cycle:
   When the hire prints what the role needs from the project, provide it.
   MCPs and write limits work for Claude members only; a hire that could not
   enforce them is refused.
+- Choose each member's model and effort for its work, and say so at the
+  hire: `hire ROLE --model sonnet --effort high --goal "one line: what it is
+  on the team for"`. Pick the lightest that can do the work well. A builder
+  whose subtasks have a check command and a verifier behind them can run
+  lighter than a member whose work is judgement (countering a plan, a
+  review, a design). A model or effort you leave out is the human's default,
+  often the heaviest. `--model` here replaces the model of a factory card.
+- `hire` ends with a hire card: the member's goal, agent, model, effort,
+  skills and MCPs. Show that card to the human in your next message, whole
+  and unchanged, with one line on why you chose that model and effort. They
+  may ask for another choice: fire and re-hire, or for a Claude member edit
+  `args` in team.toml and `respawn`. `horchestra-team card [ROLE]` prints the
+  cards again.
 - When no role fits, write one in the project as usual, starting from the
   closest factory role or the public examples `find-skills` turns up. If it
   works well, a retro may propose its general part for the factory
@@ -647,8 +660,12 @@ and sandbox paths, in the same conversation.
         [--call-when "…"] [--handoff "…"] [--reporting "…"]
         [--reports-to <ROLE>] [--profile <folder>] [--uses-skill <name>]...
         [--deny-skill <pattern>]... [--arg <agent-cli-arg>]...
+        [--model <model>] [--effort <low|medium|high|xhigh|max>] [--goal "<one line>"]
       Adds a member to team.toml, opens it in its own tab named after the role,
-      starts the agent, and sends it the brief as task #N.
+      starts the agent, and sends it the brief as task #N. Prints its hire card.
+  horchestra-team card [ROLE]
+      The hire card of one member, or of every member: goal, agent, model,
+      effort, skills, MCPs.
   horchestra-team onboard <ROLE> [--call-when "…"] [--handoff "…"] [--reporting "…"]
       Records or changes a member's working agreement and sends it to it.
   horchestra-team assign <ROLE> "<task>"

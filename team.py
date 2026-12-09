@@ -2950,6 +2950,22 @@ def hire(args, undo=None):
         member["cwd"] = worktree.rel_path(args.role)
     if args.arg:
         member["args"] = args.arg
+    chosen = [(flag, getattr(args, name, None)) for flag, name in (("--model", "model"), ("--effort", "effort"))]
+    for flag, value in chosen:
+        if not value:
+            continue
+        if flag == "--effort" and member["kind"] not in ("claude", "agy"):
+            raise TeamError("--effort works for Claude and Antigravity members only")
+        own = [a for a in member.get("args", []) if a.split("=", 1)[0] == flag]
+        if own and args.arg:
+            raise TeamError(f"{flag} is given twice: once by itself and once with --arg")
+        if own:  # the factory card's model: this hire chose another
+            at = member["args"].index(flag)
+            del member["args"][at:at + 2]
+        member["args"] = [*member.get("args", []), flag, value]
+    goal = getattr(args, "goal", None) or card.get("purpose")
+    if goal:
+        member["goal"] = " ".join(goal.split())
     if args.profile:
         member["profile"] = args.profile
     if args.uses_skill:
@@ -3026,6 +3042,51 @@ def hire(args, undo=None):
     pane = space.pane(args.role)
     print(f"hired {args.role}: agent {space.agent_name(args.role)} in pane {pane['pane_id'] if pane else '?'}"
           f" (task #{task['id']})")
+    print(member_card(space, space.entry(args.role)))
+
+
+KIND_NAMES = {"claude": "Claude Code", "agy": "Antigravity", "codex": "Codex"}
+
+
+def member_card(space, member):
+    """What was chosen for a member, for the human: its goal, agent, model, effort, skills and MCPs."""
+    kind = member.get("kind") or space.team.get("default_kind", "claude")
+    name = KIND_NAMES.get(kind, kind)
+    default = f"not chosen: the default of the human's {name}" if kind == "claude" else f"not chosen: {name}'s default"
+    args = member.get("args") or []
+
+    def chosen(flag):
+        for i, arg in enumerate(args):
+            if arg == flag and i + 1 < len(args):
+                return args[i + 1]
+            if arg.startswith(flag + "="):
+                return arg.split("=", 1)[1]
+        return default
+
+    goal = member.get("goal") or re.split(r"(?<=[.!?])\s", " ".join((member.get("task") or "").split()), maxsplit=1)[0]
+    skills = [f"{label} {', '.join(member[key])}" for label, key in
+              (("must use", "uses_skills"), ("only", "only_skills"), ("blocked:", "deny_skills")) if member.get(key)]
+    own_skills = "the project's own"
+    lines = [f"Hire card: {member['role']}",
+             f"  goal    {tasks.brief(goal, 200) or '(none written)'}",
+             f"  agent   {name}",
+             f"  model   {chosen('--model')}",
+             f"  effort  {chosen('--effort')}",
+             f"  skills  {'; '.join(skills) or own_skills}",
+             f"  MCPs    {', '.join(member.get('mcps') or []) or 'none'}"]
+    if member.get("factory"):
+        lines.append(f"  from    the factory role {member['factory']}")
+    return "\n".join(lines) + "\n"
+
+
+def cmd_card(args):
+    space, _ = resolve_space(args.file)
+    wanted = [space.role_name(args.role)] if args.role else [m["role"] for m in space.team["member"]]
+    for role in wanted:
+        entry = space.entry(role)
+        if entry is None or role == ORCHESTRATOR:
+            raise TeamError(f"{args.role} is not a member of the team")
+        print(member_card(space, entry))
 
 
 def hire_left_behind(space, role, existing):
@@ -4897,6 +4958,10 @@ def main(argv=None):
     hire.add_argument("--agy-allow", action="append", help="command prefix an Antigravity member runs without asking (repeatable)")
     hire.add_argument("--verifier", action="store_true",
                       help="it checks others' work: gets the prove-checks skill (implied when the role is named verifier)")
+    hire.add_argument("--model", help="the member's model, e.g. sonnet (default: the agent's own default)")
+    hire.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"),
+                      help="how hard a Claude or Antigravity member thinks (default: the agent's own default)")
+    hire.add_argument("--goal", help="one line for the hire card: what this member is on the team for")
     hire.add_argument("--arg", action="append", help="extra agent CLI arg (repeatable)")
     hire.add_argument("--profile", help="role profile folder in .orchestra/roles (default: the role's own)")
     hire.add_argument("--uses-skill", action="append", help="skill the member must use (repeatable)")
@@ -4905,6 +4970,10 @@ def main(argv=None):
                       help="allowlist: the member may use only these skills (repeatable)")
     add_onboarding_flags(hire)
     hire.set_defaults(func=cmd_hire)
+
+    card = sub.add_parser("card", help="show the hire card of a member, or of every member")
+    card.add_argument("role", nargs="?")
+    card.set_defaults(func=cmd_card)
 
     onboard = sub.add_parser("onboard", help="record when to call a member, how it gets work and reports back")
     onboard.add_argument("role")
