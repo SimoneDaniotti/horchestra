@@ -500,11 +500,11 @@ rules and sandbox paths.
 ### The hire card: model, effort, skills and MCPs of each member
 
 The orchestrator chooses each member's model and effort for its work, the
-lightest that can do it well, and `hire` ends with a card that the
-orchestrator shows you:
+lightest that can do it well. You see the choices before anybody is hired:
+the first `hire` only prints a card, which the orchestrator shows you.
 
 ```
-Hire card: fe
+Hire card: fe (not hired yet)
   goal    Builds the viewer
   agent   Claude Code
   model   sonnet
@@ -513,8 +513,14 @@ Hire card: fe
   MCPs    none
 ```
 
+It then asks you, in one dialog, whether to hire as shown, with another
+model or effort, with other skills or MCPs, or not at all, together with
+the questions of the working agreement below. The member starts only when
+`hire` is run again with `--shown`.
+
 ```sh
-horchestra-team hire fe --task "..." --model sonnet --effort high --goal "Builds the viewer"
+horchestra-team hire fe --task "..." --model sonnet --effort high --goal "Builds the viewer"   # the card
+horchestra-team hire fe --task "..." --model sonnet --effort high --goal "Builds the viewer" --shown
 horchestra-team card        # every member's card; `card fe` for one
 ```
 
