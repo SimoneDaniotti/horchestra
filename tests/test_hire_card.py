@@ -1,8 +1,12 @@
 import contextlib
 import io
 
+import os
+from unittest import mock
+
 from tests import helpers  # noqa: F401
 from tests.test_memory import MemoryCase
+import team
 
 
 class HireCardTest(MemoryCase):
@@ -51,3 +55,37 @@ class HireCardTest(MemoryCase):
         code, _, err = self.run_team("hire", "cx", "--task", "t", "--kind", "codex", "--effort", "high")
         self.assertEqual(code, 1)
         self.assertIn("--effort works for Claude and Antigravity members only", err)
+
+
+class CardFirstTest(MemoryCase):
+    """The human sees the card, and can change it, before anybody is hired."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_team()
+        patch = mock.patch.object(team, "CARD_FIRST", True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_first_run_shows_the_card_and_hires_nobody(self):
+        hire = ("hire", "fe", "--task", "Build the page.", "--goal", "Builds the viewer", "--model", "sonnet")
+        out = self.ok(*hire)
+        self.assertIn("Hire card: fe (not hired yet)\n  goal    Builds the viewer\n", out)
+        self.assertIn("ask them with your multiple-choice question tool", out)
+        self.assertIn("--shown", out)
+        self.assertEqual(self.team_data()["member"], [])
+        self.assertEqual([p for p in self.herdr.panes_in(self.ws) if p["label"] == "team:fe"], [])
+        self.assertEqual(self.ok("tasks").count("#"), 0, "no task either")
+
+        out = self.ok(*hire, "--shown")
+        self.assertIn("hired fe", out)
+        self.assertIn("Hire card: fe\n", out)
+        self.assertEqual(self.member("fe")["goal"], "Builds the viewer")
+
+    def test_a_card_for_a_factory_role_leaves_no_role_files_behind(self):
+        role = os.path.join(self.project, ".orchestra", "roles", "econ")
+        with mock.patch.object(team.factory, "install_role",
+                               side_effect=lambda root, name, dest: (os.makedirs(dest), ({"purpose": "Runs models"}, "abc", []))[1]):
+            out = self.ok("hire", "econ", "--task", "t", "--from-factory")
+        self.assertIn("  goal    Runs models\n", out)
+        self.assertFalse(os.path.exists(role), "the card alone installs nothing")

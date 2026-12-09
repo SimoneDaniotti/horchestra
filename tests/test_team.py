@@ -419,7 +419,7 @@ class HireTest(StateDirTestCase):
         space = team.Space("w1", path, team.load(path))
         args = argparse.Namespace(file=None, role="qa", task="test it", kind=None, reports_to=None,
                                   cwd=None, arg=None, profile=None, uses_skill=None,
-                                  deny_skill=None, only_skill=None)
+                                  deny_skill=None, only_skill=None, shown=True)
         with mock.patch.object(team, "resolve_space", lambda *_a, **_k: (space, {})), \
                 mock.patch.object(team, "sync", sync), mock.patch.object(team, "show_maps"), \
                 mock.patch("builtins.print"):

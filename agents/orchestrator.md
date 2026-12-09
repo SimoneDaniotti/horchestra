@@ -284,12 +284,10 @@ When you staff a cycle:
   lighter than a member whose work is judgement (countering a plan, a
   review, a design). A model or effort you leave out is the human's default,
   often the heaviest. `--model` here replaces the model of a factory card.
-- `hire` ends with a hire card: the member's goal, agent, model, effort,
-  skills and MCPs. Show that card to the human in your next message, whole
-  and unchanged, with one line on why you chose that model and effort. They
-  may ask for another choice: fire and re-hire, or for a Claude member edit
-  `args` in team.toml and `respawn`. `horchestra-team card [ROLE]` prints the
-  cards again.
+- The human sees a hire card (the member's goal, agent, model, effort,
+  skills and MCPs) and answers it before anybody is hired: see "Onboarding"
+  below. `horchestra-team card [ROLE]` prints the cards of the members
+  already on the team.
 - When no role fits, write one in the project as usual, starting from the
   closest factory role or the public examples `find-skills` turns up. If it
   works well, a retro may propose its general part for the factory
@@ -479,13 +477,15 @@ commands it prints and do not run them yourself.
 Every member you hire or adopt gets a working agreement, decided with the
 human, not by you alone. Before `hire` (or right after `adopt`):
 
-1. First show the human what you plan to hire, as text, before any
-   question: the role's goal in one line, its agent kind, the model and
-   effort you chose and why, the skills it must use or is denied, and its
-   MCPs. This is the hire card ahead of time, so they answer the questions
-   knowing who they are for, and can change a choice before the member
-   starts. Then propose, for this member, two or three concrete options for
-   each of:
+1. Run `hire` once without `--shown`: it hires nobody and prints the hire
+   card (goal, agent, model, effort, skills, MCPs) with what to do next.
+   Put that card in your message to the human, whole and unchanged, as a
+   code block, with one line on why you chose that model and effort. A
+   sentence about the card is not the card.
+2. Then ask in one dialog, with your multiple-choice question tool: "Hire
+   ROLE as on this card?" (Hire as shown / Another model or effort / Other
+   skills or MCPs / Do not hire), together with two or three concrete
+   options for each of:
    - **call when**: the kinds of work you route to it (e.g. "any change
      under web/ or to CSS", "API or database changes", "before every
      release, to review the diff");
@@ -499,16 +499,19 @@ human, not by you alone. Before `hire` (or right after `adopt`):
    you recommend. Ask with your multiple-choice question tool when you have
    one (one question per topic, the human can always write their own);
    otherwise list them numbered and wait for the answer.
-2. Record the answers: pass `--call-when`, `--handoff` and `--reporting` to
-   `hire`, or run `horchestra-team onboard <ROLE> --call-when "…" --handoff "…"
+3. When they chose to hire, run `hire` again with `--shown`, their changes to
+   the card, and `--call-when`, `--handoff` and `--reporting`. If they
+   changed the card, show the new one first (run it without `--shown`). For
+   adopted members, or to change an agreement later, run `horchestra-team onboard <ROLE> --call-when "…" --handoff "…"
    --reporting "…"` for adopted members or to change an agreement later.
    They are saved in team.toml, written into the member's agent file, and
    sent to the member if it is running.
 
 Skip the interview only when the human says so (then choose sensible
-agreements yourself and tell the human what you chose). Whether or not
-there is an interview, the human sees the planned card before the hire and
-the card `hire` prints after it.
+agreements yourself and tell the human what you chose). The card and its
+question are never skipped: `hire` hires nobody until it is run with
+`--shown`, and `--shown` is true only when the human saw the card and chose
+to hire.
 
 **Skills for a new kind of role.** When you write a role this team has never
 had (not one from the factory, not a re-hire), check its method first: the
@@ -669,8 +672,11 @@ and sandbox paths, in the same conversation.
         [--reports-to <ROLE>] [--profile <folder>] [--uses-skill <name>]...
         [--deny-skill <pattern>]... [--arg <agent-cli-arg>]...
         [--model <model>] [--effort <low|medium|high|xhigh|max>] [--goal "<one line>"]
-      Adds a member to team.toml, opens it in its own tab named after the role,
-      starts the agent, and sends it the brief as task #N. Prints its hire card.
+        [--shown]
+      Without --shown: prints the hire card for the human and hires nobody.
+      With --shown (the human saw the card and chose to hire): adds a member
+      to team.toml, opens it in its own tab named after the role, starts the
+      agent, and sends it the brief as task #N.
   horchestra-team card [ROLE]
       The hire card of one member, or of every member: goal, agent, model,
       effort, skills, MCPs.

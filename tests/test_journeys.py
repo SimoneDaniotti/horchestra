@@ -41,6 +41,9 @@ class JourneyCase(unittest.TestCase):
         self.claude = self.mkdir("claude")
         self.project = self.make_project("proj")
 
+        card_first = mock.patch.object(team, "CARD_FIRST", False)  # one run per hire, except where the card is tested
+        card_first.start()
+        self.addCleanup(card_first.stop)
         env = mock.patch.dict(os.environ, {
             "HOME": self.home,
             "HORCHESTRA_STATE_DIR": self.state,

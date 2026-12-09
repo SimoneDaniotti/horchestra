@@ -2884,8 +2884,34 @@ def cmd_sync(args):
     sync(space, near_pane=pane)
 
 
+# The human sees what is hired, and can change it, before anybody starts: the
+# first `hire` only prints the card. An instruction to show it was not enough.
+CARD_FIRST = True
+CARD_FIRST_NOTE = (
+    "{role} is not hired yet. Do these three things, in this order.\n"
+    "1. Put the card above in your next message to the human, whole and unchanged, as a code block. A sentence "
+    "about the card is not the card. Add one line on why you chose this model and effort.\n"
+    "2. Then ask them with your multiple-choice question tool, in one dialog: \"Hire {role} as on this card?\" with "
+    "the options \"Hire as shown\", \"Another model or effort\", \"Other skills or MCPs\" and \"Do not hire\"; and, "
+    "unless the human told you to skip them, the three questions of the working agreement (call when, handoff, "
+    "reporting).\n"
+    "3. When they chose to hire, run this command again with their changes, the agreement, and --shown. If they "
+    "changed the card, show the new one first by running it without --shown.")
+
+
+class CardFirst(Exception):
+    """Raised by the first run of a hire: its text is the card to show the human."""
+
+
 def cmd_hire(args):
     """Add a member; a hire that fails leaves no role files from the factory behind."""
+    try:
+        return hire_keeping_role_files(args)
+    except CardFirst as card:
+        print(card)
+
+
+def hire_keeping_role_files(args):
     if not getattr(args, "from_factory", None) or not ROLE_RE.match(args.role):
         return hire(args)
     space, _ = resolve_space(args.file)
@@ -2995,6 +3021,9 @@ def hire(args, undo=None):
             check(space.root, args.role)
         except roles.RoleError as exc:
             raise TeamError(str(exc)) from exc
+    if CARD_FIRST and not getattr(args, "shown", False):
+        card = member_card(space, member).replace("\n", " (not hired yet)\n", 1)
+        raise CardFirst(card + "\n" + CARD_FIRST_NOTE.format(role=args.role))
     set_integration = bool(member.get("worktree")) and not team.get("integration_branch")
     if member.get("worktree"):
         if set_integration:
@@ -4962,6 +4991,9 @@ def main(argv=None):
     hire.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"),
                       help="how hard a Claude or Antigravity member thinks (default: the agent's own default)")
     hire.add_argument("--goal", help="one line for the hire card: what this member is on the team for")
+    hire.add_argument("--shown", action="store_true",
+                      help="the human saw this hire's card and chose to hire: without it, hire prints the card and "
+                           "hires nobody")
     hire.add_argument("--arg", action="append", help="extra agent CLI arg (repeatable)")
     hire.add_argument("--profile", help="role profile folder in .orchestra/roles (default: the role's own)")
     hire.add_argument("--uses-skill", action="append", help="skill the member must use (repeatable)")
