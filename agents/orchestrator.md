@@ -479,7 +479,13 @@ commands it prints and do not run them yourself.
 Every member you hire or adopt gets a working agreement, decided with the
 human, not by you alone. Before `hire` (or right after `adopt`):
 
-1. Propose, for this member, two or three concrete options for each of:
+1. First show the human what you plan to hire, as text, before any
+   question: the role's goal in one line, its agent kind, the model and
+   effort you chose and why, the skills it must use or is denied, and its
+   MCPs. This is the hire card ahead of time, so they answer the questions
+   knowing who they are for, and can change a choice before the member
+   starts. Then propose, for this member, two or three concrete options for
+   each of:
    - **call when**: the kinds of work you route to it (e.g. "any change
      under web/ or to CSS", "API or database changes", "before every
      release, to review the diff");
@@ -500,7 +506,9 @@ human, not by you alone. Before `hire` (or right after `adopt`):
    sent to the member if it is running.
 
 Skip the interview only when the human says so (then choose sensible
-agreements yourself and tell the human what you chose).
+agreements yourself and tell the human what you chose). Whether or not
+there is an interview, the human sees the planned card before the hire and
+the card `hire` prints after it.
 
 **Skills for a new kind of role.** When you write a role this team has never
 had (not one from the factory, not a re-hire), check its method first: the
