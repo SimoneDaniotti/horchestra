@@ -818,14 +818,24 @@ cycle gate*, when those keys are free.
 ### The factory: roles every team is staffed from
 
 The factory is your own git repo (`~/factory`, or `$HORCHESTRA_FACTORY`) of
-what is true in any project: role prompts, skills, role cards and rules for
-orchestrators. Every team is staffed from it, and every retro proposes
-improvements to it.
+what is true in any project. Every team is staffed from it, and every retro
+proposes improvements to it. It holds three lists that are kept and changed
+independently, and the orchestrator puts each member together from them:
+
+| List | An entry | Who changes it |
+| --- | --- | --- |
+| Prompts | `roles/<name>/ROLE.md`, the system prompt, and `role.toml`, a recommendation of what usually goes with it | a retro or `factory add ROLE` proposes; you accept |
+| Agent types | a named kind and model in `agents.toml`, such as `sonnet`, with the effort fixed or left to the hire | you |
+| Skills | `skills/<name>/`, each stored once | `factory add-skill NAME` proposes; you accept |
 
 ```sh
 horchestra-team factory init        # you, in a plain terminal (--from <team.toml> seeds it)
-horchestra-team factory             # its roles and who uses them
-horchestra-team hire econ --from-factory    # or: hire analyst --from-factory econ
+horchestra-team factory             # its prompts and who uses them
+horchestra-team factory agents      # the agent types a hire may choose
+horchestra-team factory skills      # the factory's skills and the kit's, in one list
+horchestra-team hire econ --from-factory --agent sonnet --effort high --skill deck-check
+horchestra-team hire analyst --from-factory econ      # another name; the prompt's usual agent and skills
+horchestra-team factory add-skill row-audit           # propose one skill of this project
 horchestra-team factory accept "📝 docs: econ names row ids in errors"   # you, after a retro
 horchestra-team factory reject              # sets the proposals aside (git stash)
 ```
@@ -834,10 +844,19 @@ horchestra-team factory reject              # sets the proposals aside (git stas
 | --- | --- |
 | `roles/<role>/ROLE.md`: a short, general prompt, how the role works anywhere | `.orchestra/roles/<role>/ROLE.local.md`: the orchestrator's adaptation to this project, read after it |
 | `skills/<skill>/`: shared skills, each stored once | `.orchestra/roles/<role>/.claude/skills/`: extra skills, kept by upgrades |
-| `roles/<role>/role.toml`: purpose, when to use it, what it needs, kind, model, skills, working agreement | team.toml: MCPs (`--mcp`, from `.orchestra/mcps/<name>.json`), `--writes` paths, `--agy-allow` |
+| `roles/<role>/role.toml`: purpose, when to use it, what it needs, and what usually goes with it (`usual_agent`, skills, working agreement) | team.toml: MCPs (`--mcp`, from `.orchestra/mcps/<name>.json`), `--writes` paths, `--agy-allow` |
 | `orchestrator/<topic>.md`: rules every orchestrator reads | |
 | `orchestrator/<project>/<topic>.md`: rules for that project's orchestrator | a role of its own in `.orchestra/roles/<role>/`, not from the factory |
 
+- **Agent types:** once `agents.toml` is committed, a hire must name one of
+  its entries (`--agent`, or the prompt's `usual_agent`), and `--kind` and
+  `--model` are refused. An entry that sets `effort` fixes it; one that
+  leaves it out lets the orchestrator choose `--effort` at each hire. An
+  entry you have not committed does not count. Without the file, a hire
+  names kind, model and effort itself.
+- **Skills at the hire:** `--skill` names replace what the prompt usually
+  comes with. A factory skill is copied into the member's role folder and
+  kept by upgrades; any other name is a skill the member must use.
 - **Hiring** copies the role into the project and records its version. An
   upgrade replaces only what the factory brought, and takes the card's new
   fields unless the project had changed them.
