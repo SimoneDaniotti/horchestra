@@ -279,11 +279,18 @@ When you staff a cycle:
   enforce them is refused.
 - Choose each member's model and effort for its work, and say so at the
   hire: `hire ROLE --model sonnet --effort high --goal "one line: what it is
-  on the team for"`. Pick the lightest that can do the work well. A builder
-  whose subtasks have a check command and a verifier behind them can run
-  lighter than a member whose work is judgement (countering a plan, a
-  review, a design). A model or effort you leave out is the human's default,
-  often the heaviest. `--model` here replaces the model of a factory card.
+  on the team for"`. For a Claude member, always pass `--model`:
+  - Start from `sonnet`. It answers much faster than Opus, and a builder
+    whose subtasks have a check command and a verifier behind them is
+    caught when it is wrong.
+  - Choose `opus` only for work that is judgement with nothing behind it to
+    catch a mistake (countering a plan, a review, a design, a hard
+    diagnosis), and write that reason in your line under the card.
+  - A model or effort you leave out is the human's own default, often the
+    heaviest and slowest; leave it out only when the human asked for that.
+  `--model` here replaces the model of a factory card. When a Sonnet member
+  keeps failing its checks or is reopened twice for the same kind of fault,
+  propose moving it to Opus instead of sending it back again.
 - The human sees a hire card (the member's goal, agent, model, effort,
   skills and MCPs) and answers it before anybody is hired: see "Onboarding"
   below. `horchestra-team card [ROLE]` prints the cards of the members

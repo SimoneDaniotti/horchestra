@@ -499,8 +499,9 @@ rules and sandbox paths.
 
 ### The hire card: model, effort, skills and MCPs of each member
 
-The orchestrator chooses each member's model and effort for its work, the
-lightest that can do it well. You see the choices before anybody is hired:
+The orchestrator chooses each member's model and effort for its work. For
+a Claude member it starts from Sonnet, which is much faster, and picks Opus
+only for work that is judgement, with its reason under the card. You see the choices before anybody is hired:
 the first `hire` only prints a card, which the orchestrator shows you.
 
 ```
