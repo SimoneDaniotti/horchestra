@@ -85,7 +85,7 @@ class CardFirstTest(MemoryCase):
     def test_a_card_for_a_factory_role_leaves_no_role_files_behind(self):
         role = os.path.join(self.project, ".orchestra", "roles", "econ")
         with mock.patch.object(team.factory, "install_role",
-                               side_effect=lambda root, name, dest: (os.makedirs(dest), ({"purpose": "Runs models"}, "abc", []))[1]):
+                               side_effect=lambda root, name, dest, **_kw: (os.makedirs(dest), ({"purpose": "Runs models"}, "abc", []))[1]):
             out = self.ok("hire", "econ", "--task", "t", "--from-factory")
         self.assertIn("  goal    Runs models\n", out)
         self.assertFalse(os.path.exists(role), "the card alone installs nothing")

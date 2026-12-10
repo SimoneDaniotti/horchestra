@@ -243,9 +243,27 @@ member turns up something outside the frozen plan).
 ## The factory: where roles come from
 
 The human keeps a factory, a git repo (`horchestra-team factory` shows it),
-with what is true in any project: role prompts, skills, one card per role
-(when to use it, kind, model, skills, working agreement) and your rules.
-Its CATALOG.md lists the roles.
+with what is true in any project. It holds three lists, each kept and
+changed on its own, and you put a member together from them at the hire:
+
+- **Prompts** (`roles/NAME/`): a system prompt, `ROLE.md`, and beside it
+  `role.toml`, which says when to use the prompt and what usually goes with
+  it: an agent type, skills, a working agreement. That second file is a
+  recommendation, never a rule.
+- **Agent types** (`horchestra-team factory agents`): named combinations of
+  agent kind and model. The human keeps this list. A type either fixes the
+  effort or leaves it to you: then choose `--effort` at the hire, as low as
+  the work allows.
+- **Skills** (`horchestra-team factory skills`): the factory's shared skills
+  and the kit's, in one list.
+
+Its CATALOG.md shows all three. It also holds your rules.
+
+Pick what fits the work, not what came together last time: `hire ROLE
+--from-factory PROMPT --agent TYPE --skill NAME --skill NAME`. Leave out
+`--agent` or `--skill` to take what the prompt usually comes with. Skills
+you name replace the usual ones, they do not add to them. The hire card
+shows the human which prompt, agent type and skills you chose.
 
 Its goal: general roles and skills that any project can start from. Each
 project makes them its own on top: the member gets the factory's general
@@ -277,20 +295,24 @@ When you staff a cycle:
   When the hire prints what the role needs from the project, provide it.
   MCPs and write limits work for Claude members only; a hire that could not
   enforce them is refused.
-- Choose each member's model and effort for its work, and say so at the
-  hire: `hire ROLE --model sonnet --effort high --goal "one line: what it is
-  on the team for"`. For a Claude member, always pass `--model`:
-  - Start from `sonnet`. It answers much faster than Opus, and a builder
-    whose subtasks have a check command and a verifier behind them is
-    caught when it is wrong.
-  - Choose `opus` only for work that is judgement with nothing behind it to
-    catch a mistake (countering a plan, a review, a design, a hard
-    diagnosis), and write that reason in your line under the card.
-  - A model or effort you leave out is the human's own default, often the
-    heaviest and slowest; leave it out only when the human asked for that.
-  `--model` here replaces the model of a factory card. When a Sonnet member
-  keeps failing its checks or is reopened twice for the same kind of fault,
-  propose moving it to Opus instead of sending it back again.
+- Choose each member's agent type and effort for its work: `hire ROLE
+  --agent TYPE --effort high --goal "one line: what it is on the team for"`.
+  - Start from the lightest type on the list that can do the work. A fast
+    model is right for a builder whose subtasks have a check command and a
+    verifier behind them: it is caught when it is wrong.
+  - Choose a heavier type only for work that is judgement with nothing
+    behind it to catch a mistake (countering a plan, a review, a design, a
+    hard diagnosis), and write that reason in your line under the card.
+  - When a member on a light type keeps failing its checks or is reopened
+    twice for the same kind of fault, propose a heavier type instead of
+    sending it back again.
+  - A type you miss on the list is the human's to add: ask, do not work
+    around it. Only when the factory lists no agent types do you name
+    `--kind`, `--model` and `--effort` yourself; then start from `sonnet`.
+- A skill that proved itself in this project and would hold in any other
+  goes to the factory on its own: `horchestra-team factory add-skill NAME`
+  proposes it, and the human accepts or rejects it. Take this project's
+  paths, data and names out of it first.
 - The human sees a hire card (the member's goal, agent, model, effort,
   skills and MCPs) and answers it before anybody is hired: see "Onboarding"
   below. `horchestra-team card [ROLE]` prints the cards of the members
@@ -678,6 +700,7 @@ and sandbox paths, in the same conversation.
         [--call-when "…"] [--handoff "…"] [--reporting "…"]
         [--reports-to <ROLE>] [--profile <folder>] [--uses-skill <name>]...
         [--deny-skill <pattern>]... [--arg <agent-cli-arg>]...
+        [--from-factory [PROMPT]] [--agent <TYPE>] [--skill <NAME>]...
         [--model <model>] [--effort <low|medium|high|xhigh|max>] [--goal "<one line>"]
         [--shown]
       Without --shown: prints the hire card for the human and hires nobody.
@@ -728,8 +751,9 @@ and sandbox paths, in the same conversation.
   horchestra-team friction "what happened" --evidence "..." [--suggest "..."] | list [--all] | show N
   horchestra-team retro ask   # the question with which the human decides the retro's proposals
       Report what did not work in Horchestra itself; at once when it blocks work, else in the retro.
-  horchestra-team factory [show | catalog | add ROLE | upgrade ROLE]
-      The factory; `hire ROLE --from-factory [FACTORY_ROLE]` staffs from it.
+  horchestra-team factory [show | agents | skills | catalog | add ROLE | add-skill NAME | upgrade ROLE]
+      The factory: prompts, agent types and skills, each on its own list.
+      `hire ROLE --from-factory [PROMPT] --agent TYPE --skill NAME` staffs from it.
   horchestra-team assign <ROLE> --subtask N | --adhoc "..." | --explore N "..."
       Cycle work, small unplanned work during a cycle, or exploration work.
   horchestra-team explore [show [N] | start "<title>" | handoff [N] | resume N | finding [N] "<claim>" --evidence "..."

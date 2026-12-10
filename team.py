@@ -2940,21 +2940,60 @@ def hire(args, undo=None):
     member = {"role": args.role, "kind": args.kind or team.get("default_kind", "claude"), "task": args.task}
     from_factory = getattr(args, "from_factory", None)
     card = {}
+    try:
+        types = factory.agent_types()
+        shared = factory.skills(accepted=True) if factory.exists() else {}
+    except factory.FactoryError as exc:
+        raise TeamError(str(exc)) from exc
+    # The skills this hire chose replace what the prompt usually comes with.
+    picked = getattr(args, "skill", None)
+    from_shared = [s for s in picked if s in shared] if picked is not None else None
+    if from_shared and not from_factory:
+        raise TeamError(f"{from_shared[0]} is a factory skill: it is copied with a prompt from the factory "
+                        "(--from-factory PROMPT); for a role written in this project, put the skill in its folder")
     if from_factory:
         name = args.role if from_factory is True else from_factory
         if args.profile:
             raise TeamError("--from-factory sets the member's profile; drop --profile")
         try:
             card, ver, notes = factory.install_role(factory.root(), name,
-                                                    os.path.join(roles.roles_root(space.root), args.role))
+                                                    os.path.join(roles.roles_root(space.root), args.role),
+                                                    chosen_skills=from_shared)
         except factory.FactoryError as exc:
             raise TeamError(str(exc)) from exc
         member["factory"] = f"{name}@{ver}"
-        if not args.kind and card.get("kind"):
+        if not args.kind and card.get("kind") and not types:
             member["kind"] = card["kind"]
-        if not args.arg and card.get("model"):
+        if not args.arg and card.get("model") and not types:
             member["args"] = ["--model", card["model"]]
         factory.apply_card(member, card)
+    if picked is not None:
+        member["factory_skills"] = from_shared
+        named = [s for s in picked if s not in shared]
+        member.pop("uses_skills", None)
+        if named:
+            member["uses_skills"] = named
+    model, effort = getattr(args, "model", None), getattr(args, "effort", None)
+    if types:
+        listed = "\n".join(f"  {factory.describe_agent(n, t)}" for n, t in types.items())
+        choice = getattr(args, "agent", None) or card.get("usual_agent")
+        own = [a for a in args.arg or [] if a.split("=", 1)[0] in ("--model", "--effort")]
+        if args.kind or model or own or not choice:
+            raise TeamError("pick the agent with --agent, from the list the human keeps in the factory "
+                            f"({factory.AGENTS_FILE}); --kind and --model are set by it, and --effort too "
+                            f"where the type fixes one:\n{listed}")
+        if choice not in types:
+            raise TeamError(f"no agent type `{choice}` in the factory's {factory.AGENTS_FILE}:\n{listed}")
+        fixed = types[choice].get("effort")
+        if effort and fixed:
+            raise TeamError(f"{choice} fixes the effort at {fixed}; pick a type that leaves it open, or ask the "
+                            f"human to add one:\n{listed}")
+        member["kind"], member["agent_type"] = types[choice]["kind"], choice
+        model, effort = types[choice].get("model"), fixed or effort
+    elif getattr(args, "agent", None):
+        raise TeamError(f"the factory lists no agent types yet ({factory.AGENTS_FILE}); name --kind, --model and "
+                        "--effort, or ask the human to add the list")
+    if from_factory:
         if not os.path.isfile(os.path.join(roles.roles_root(space.root), args.role, factory.LOCAL_MD)):
             notes.append(f"{name} is the general role: write how it works here in .orchestra/roles/{args.role}/"
                          f"{factory.LOCAL_MD}, show it to the human, then `horchestra-team respawn {args.role}`")
@@ -2976,8 +3015,7 @@ def hire(args, undo=None):
         member["cwd"] = worktree.rel_path(args.role)
     if args.arg:
         member["args"] = args.arg
-    chosen = [(flag, getattr(args, name, None)) for flag, name in (("--model", "model"), ("--effort", "effort"))]
-    for flag, value in chosen:
+    for flag, value in (("--model", model), ("--effort", effort)):
         if not value:
             continue
         if flag == "--effort" and member["kind"] not in ("claude", "agy"):
@@ -2995,7 +3033,7 @@ def hire(args, undo=None):
     if args.profile:
         member["profile"] = args.profile
     if args.uses_skill:
-        member["uses_skills"] = args.uses_skill
+        member["uses_skills"] = list(dict.fromkeys([*member.get("uses_skills", []), *args.uses_skill]))
     if args.deny_skill:
         member["deny_skills"] = args.deny_skill
     if args.only_skill:
@@ -3098,13 +3136,16 @@ def member_card(space, member):
     own_skills = "the project's own"
     lines = [f"Hire card: {member['role']}",
              f"  goal    {tasks.brief(goal, 200) or '(none written)'}",
-             f"  agent   {name}",
+             f"  agent   {member['agent_type'] + ' (' + name + ')' if member.get('agent_type') else name}",
              f"  model   {chosen('--model')}",
              f"  effort  {chosen('--effort')}",
              f"  skills  {'; '.join(skills) or own_skills}",
              f"  MCPs    {', '.join(member.get('mcps') or []) or 'none'}"]
+    if member.get("factory_skills"):
+        skills.insert(0, f"from the factory {', '.join(member['factory_skills'])}")
+        lines[5] = f"  skills  {'; '.join(skills)}"
     if member.get("factory"):
-        lines.append(f"  from    the factory role {member['factory']}")
+        lines.insert(2, f"  prompt  {member['factory']} (from the factory)")
     return "\n".join(lines) + "\n"
 
 
@@ -3586,7 +3627,8 @@ def cmd_factory(args):
         raise TeamError(f"no factory at {path}: the human creates it with `horchestra-team factory init "
                         "[--from <team.toml>]` in a plain terminal")
     actions = {"show": factory_show, "init": factory_init, "catalog": factory_catalog, "add": factory_add,
-               "accept": factory_accept, "reject": factory_reject, "upgrade": factory_upgrade}
+               "accept": factory_accept, "reject": factory_reject, "upgrade": factory_upgrade,
+               "agents": factory_agents, "skills": factory_skills, "add-skill": factory_add_skill}
     actions[action](args, path)
 
 
@@ -3601,8 +3643,44 @@ def factory_show(_args, path):
         print("  no roles yet: orchestrators propose them with `horchestra-team factory add ROLE`")
 
 
+def factory_agents(_args, path):
+    """The agent types a hire may choose: the list the human keeps."""
+    types = factory.agent_types(path)
+    if not types:
+        print(f"no agent types yet: the human lists them in {os.path.join(path, factory.AGENTS_FILE)} and commits it; "
+              "until then a hire names --kind, --model and --effort")
+    for name, entry in types.items():
+        print(f"  {name:<14}{factory.describe_agent(name, entry).split(': ', 1)[1]}")
+
+
+def factory_skills(_args, path):
+    """One list of the skills a hire may choose: the factory's, then the kit's."""
+    listed = [("factory", name, text) for name, text in factory.skills(path, accepted=True).items()]
+    listed += [("kit", name, text) for name, text in sorted(kit.describe(STATE_DIR).items())
+               if name not in kit.ORCHESTRATOR_ONLY]
+    for where, name, text in listed:
+        print(f"  {name:<24}{where:<9}{tasks.brief(text, 110)}")
+    print("choose with `hire ROLE --skill NAME` (repeatable); a member's own project skills need no flag")
+
+
+def factory_add_skill(args, path):
+    """Propose one skill for the factory on its own, from the project or from a role's folder."""
+    space, _ = resolve_space(args.file)
+    places = [os.path.join(space.root, ".claude", "skills", args.role)]
+    places += [os.path.join(roles.roles_root(space.root), m.get("profile") or m["role"], ".claude", "skills", args.role)
+               for m in space.team["member"]]
+    folder = next((p for p in places if os.path.isfile(os.path.join(p, "SKILL.md"))), None)
+    if folder is None:
+        raise TeamError(f"no skill {args.role} in this project's .claude/skills or in a role's folder")
+    factory.import_skill(path, folder, args.role)
+    print(f"proposed skills/{args.role} in the factory (uncommitted); the human accepts or rejects it")
+    print("note: a factory skill holds in any project: take out this project's paths, data and names first")
+
+
 def factory_init(args, path):
     notes = factory.init(path, fetch=not args.no_fetch)
+    with open(os.path.join(path, factory.AGENTS_FILE), "w") as fh:
+        fh.write(factory.STARTER_AGENTS)
     imported = []
     if args.from_team:
         team_file = os.path.abspath(os.path.expanduser(args.from_team))
@@ -3758,7 +3836,7 @@ def factory_upgrade(args, path):
     before = factory.read_marker(dest).get("card") or {}
     kind = entry.get("kind") or space.team.get("default_kind", "claude")
     with factory.undo_on_error(dest):
-        card, ver, notes = factory.install_role(path, name, dest)
+        card, ver, notes = factory.install_role(path, name, dest, chosen_skills=entry.get("factory_skills"))
         factory.apply_card(entry, card, before)
         if card.get("model") != before.get("model"):
             own = entry.get("args") or []
@@ -4987,6 +5065,11 @@ def main(argv=None):
     hire.add_argument("--agy-allow", action="append", help="command prefix an Antigravity member runs without asking (repeatable)")
     hire.add_argument("--verifier", action="store_true",
                       help="it checks others' work: gets the prove-checks skill (implied when the role is named verifier)")
+    hire.add_argument("--agent", help="an agent type from the factory's list (`factory agents`): it sets kind, "
+                                      "model and effort")
+    hire.add_argument("--skill", action="append",
+                      help="a skill for this member, from `factory skills` (repeatable); given, they replace the "
+                           "ones the prompt usually comes with")
     hire.add_argument("--model", help="the member's model, e.g. sonnet (default: the agent's own default)")
     hire.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"),
                       help="how hard a Claude or Antigravity member thinks (default: the agent's own default)")
@@ -5053,6 +5136,10 @@ def main(argv=None):
                          help="reject only this kind of proposal: roles (and skills), rules (orchestrator) or other")
     fup = factory_sub.add_parser("upgrade", help="move a member to the factory's current version of its role")
     fup.add_argument("role")
+    factory_sub.add_parser("agents", help="the agent types a hire may choose (the human keeps the list)")
+    factory_sub.add_parser("skills", help="the skills a hire may choose: the factory's and the kit's")
+    fskill = factory_sub.add_parser("add-skill", help="propose one skill of this project for the factory")
+    fskill.add_argument("role", metavar="skill")
     factory_p.set_defaults(func=cmd_factory, from_team=None, no_fetch=False, role=None, as_name=None, message=None,
                            paths=None)
     retro_p = sub.add_parser("retro", help="look back over the cycles closed since the last retro")

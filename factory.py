@@ -36,8 +36,33 @@ import tomllib
 FOLDERS = ("roles", "projects", "skills", "orchestrator")
 LOCAL_MD = "ROLE.local.md"
 MARKER = "FACTORY"  # in a project role folder: what came from the factory, as JSON
-ROLE_FIELDS = ("purpose", "use_when", "avoid", "needs", "kind", "model", "verifier", "skills", "uses_skills",
-               "only_skills", "deny_skills", "call_when", "handoff", "reporting")
+ROLE_FIELDS = ("purpose", "use_when", "avoid", "needs", "usual_agent", "kind", "model", "verifier", "skills",
+               "uses_skills", "only_skills", "deny_skills", "call_when", "handoff", "reporting")
+AGENTS_FILE = "agents.toml"  # the agent types a hire may choose from: the human keeps this list
+AGENT_KINDS = {"claude": "Claude Code", "agy": "Antigravity", "codex": "Codex"}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+STARTER_AGENTS = """# Agent types a hire may choose (`hire ROLE --agent NAME`). You keep this list:
+# an entry counts once it is committed.
+#   kind    claude, agy or codex
+#   model   optional; left out, that agent's own default
+#   effort  optional: low, medium, high, xhigh or max. Set it to fix the effort
+#           for this type; leave it out and the orchestrator picks one at each
+#           hire (`--effort`), shown on the hire card.
+
+[sonnet]
+kind = "claude"
+model = "sonnet"
+note = "Fast. The usual choice for a builder whose subtasks have a check command."
+
+[opus]
+kind = "claude"
+model = "opus"
+note = "Slower and heavier. For work that is judgement with nothing behind it to catch a mistake."
+
+[antigravity]
+kind = "agy"
+note = "Another model family than Claude: for verifiers and judges."
+"""
 # The card fields a member takes over in team.toml (`skills` are copied, the rest is for choosing a role).
 MEMBER_FIELDS = ("verifier", "uses_skills", "only_skills", "deny_skills", "call_when", "handoff", "reporting")
 LIST_FIELDS = ("skills", "uses_skills", "only_skills", "deny_skills")
@@ -322,8 +347,11 @@ def remove_tree(folder):
     shutil.rmtree(folder, ignore_errors=True)
 
 
-def install_role(path, name, dest):
+def install_role(path, name, dest, chosen_skills=None):
     """Copy a factory role into a project role folder; returns (card, version, notes).
+
+    `chosen_skills` are the factory skills the hire picked: they replace the
+    ones the card recommends. None means the card's own.
 
     The marker records what came from the factory, with a fingerprint, so an
     upgrade replaces only that. The project's own layer survives:
@@ -339,7 +367,7 @@ def install_role(path, name, dest):
     sources = {"ROLE.md": os.path.join(role, "ROLE.md")}
     if os.path.isfile(os.path.join(role, "CLAUDE.md")):
         sources["CLAUDE.md"] = os.path.join(role, "CLAUDE.md")
-    for skill in card.get("skills") or []:
+    for skill in (card.get("skills") or []) if chosen_skills is None else chosen_skills:
         src = os.path.join(path, "skills", skill)
         if os.path.isfile(os.path.join(src, "SKILL.md")):
             sources[os.path.join(".claude", "skills", skill)] = src
@@ -390,6 +418,79 @@ def apply_card(entry, card, before=None):
                 entry[key] = card[key]
             else:
                 entry.pop(key, None)
+
+
+# ---- agent types ------------------------------------------------------------
+
+
+def accepted_text(path, rel):
+    """The committed text of a factory file ('' when it is not committed): a proposal does not count yet."""
+    out = git(path, "show", f"HEAD:{rel}", check=False)
+    return out.stdout if out.returncode == 0 else ""
+
+
+def agent_types(path=None):
+    """{name: {kind, model, effort, note}} from the accepted agents.toml ({} when the factory has none)."""
+    path = path or root()
+    text = accepted_text(path, AGENTS_FILE) if exists(path) else ""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise FactoryError(f"cannot read {os.path.join(path, AGENTS_FILE)}: {exc}") from exc
+    for name, entry in data.items():
+        where = f"{os.path.join(path, AGENTS_FILE)}: [{name}]"
+        if not isinstance(entry, dict) or entry.get("kind") not in AGENT_KINDS:
+            raise FactoryError(f"{where} needs kind = one of {', '.join(AGENT_KINDS)}")
+        if entry.get("effort") not in (None, *EFFORTS):
+            raise FactoryError(f"{where}: effort must be one of {', '.join(EFFORTS)}")
+        if any(not isinstance(entry.get(key, ""), str) for key in ("model", "note")):
+            raise FactoryError(f"{where}: model and note must be text")
+    return data
+
+
+def describe_agent(name, entry):
+    """One line for a list: `sonnet-high: Claude Code, sonnet, high. Fast.`"""
+    effort = entry.get("effort") or ("effort chosen at the hire" if entry["kind"] in ("claude", "agy") else None)
+    what = ", ".join(x for x in (AGENT_KINDS[entry["kind"]], entry.get("model"), effort) if x)
+    return f"{name}: {what}." + (f" {entry['note']}" if entry.get("note") else "")
+
+
+# ---- skills -----------------------------------------------------------------
+
+
+def skill_description(folder):
+    """The description in a skill's SKILL.md front matter ('' when it has none)."""
+    try:
+        with open(os.path.join(folder, "SKILL.md"), encoding="utf-8") as fh:
+            head = fh.read(4000)
+    except OSError:
+        return ""
+    found = re.search(r"^description:\s*(.+)$", head, re.MULTILINE)
+    return found.group(1).strip().strip("\"'") if found else ""
+
+
+def skills(path=None, accepted=False):
+    """{name: description} of the factory's shared skills; with `accepted`, only committed ones."""
+    path = path or root()
+    base = os.path.join(path, "skills")
+    try:
+        names = sorted(n for n in os.listdir(base) if os.path.isfile(os.path.join(base, n, "SKILL.md")))
+    except OSError:
+        return {}
+    if accepted:
+        names = [n for n in names if accepted_text(path, f"skills/{n}/SKILL.md")]
+    return {n: skill_description(os.path.join(base, n)) for n in names}
+
+
+def import_skill(path, folder, name):
+    """Propose one skill for the factory, on its own: a copy the human accepts or rejects."""
+    _require(path)
+    check_name(name)
+    if not os.path.isfile(os.path.join(folder, "SKILL.md")):
+        raise FactoryError(f"{folder} has no SKILL.md to import")
+    dest = os.path.join(path, "skills", name)
+    _copy_tree(folder, dest)
+    return dest
 
 
 # ---- projects ---------------------------------------------------------------
@@ -479,30 +580,40 @@ def rules(path, project):
 
 
 def catalog(path=None):
-    """Regenerate CATALOG.md from the role cards; returns its text."""
+    """Regenerate CATALOG.md: the three lists a hire is put together from; returns its text."""
     path = path or root()
     _require(path)
     out = ["# Factory catalog", "",
-           "Generated by `horchestra-team factory catalog`. One card per role; orchestrators read this",
-           "to staff a cycle (`hire ROLE --from-factory`).", ""]
+           "Generated by `horchestra-team factory catalog`. A hire puts a member together from three",
+           "lists, each kept on its own: a prompt, an agent type and skills",
+           "(`hire ROLE --from-factory PROMPT --agent TYPE --skill NAME`). What a prompt names as usual",
+           "is a recommendation; the orchestrator picks what fits the work.", "",
+           "## Prompts", ""]
     for name in roles(path):
         data = read_role(path, name)
-        out += [f"## {name}", ""]
+        out += [f"### {name}", ""]
         for key, label in (("purpose", "Purpose"), ("use_when", "Use when"), ("avoid", "Avoid")):
             if data.get(key):
                 out.append(f"- {label}: {data[key]}")
-        seat = " ".join(x for x in (data.get("kind"), data.get("model")) if x)
+        seat = data.get("usual_agent") or " ".join(x for x in (data.get("kind"), data.get("model")) if x)
         if seat:
-            out.append(f"- Seat: {seat}")
-        skills = (data.get("skills") or []) + skill_names(role_dir(path, name)) + (data.get("uses_skills") or [])
-        if skills:
-            out.append(f"- Skills: {', '.join(dict.fromkeys(skills))}")
+            out.append(f"- Usual agent: {seat}")
+        usual = (data.get("skills") or []) + skill_names(role_dir(path, name)) + (data.get("uses_skills") or [])
+        if usual:
+            out.append(f"- Usual skills: {', '.join(dict.fromkeys(usual))}")
         if data.get("needs"):
             out.append(f"- Needs from the project: {data['needs']}")
         used = users(path, name)
         out.append("- Used by: " + (", ".join(f"{p}" + (f" (as {m})" if m != name else "") + f" @ {v}"
                                               for p, m, v in used) if used else "no project yet"))
         out.append("")
+    types = agent_types(path)
+    out += ["## Agent types", ""]
+    out += [f"- {describe_agent(name, entry)}" for name, entry in types.items()] or [
+        f"None listed: the human adds them in {AGENTS_FILE}. Until then a hire names --kind, --model and --effort."]
+    out += ["", "## Skills", "", "Stored here; `horchestra-team factory skills` also lists the kit's.", ""]
+    out += [f"- {name}: {text or '(no description)'}" for name, text in skills(path).items()] or ["None yet."]
+    out.append("")
     text = "\n".join(out)
     with open(os.path.join(path, "CATALOG.md"), "w") as fh:
         fh.write(text)

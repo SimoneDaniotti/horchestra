@@ -30,7 +30,7 @@ RESERVED_AGY_FLAGS = frozenset({"--agent", "--settings", "--conversation", "--co
 # pasted into their first message.
 PROFILE_KINDS = ("claude", "agy")
 STRING_FIELDS = ("role", "kind", "task", "session", "cwd", "profile", "reports_to", "brief",
-                 "call_when", "handoff", "reporting", "agent_name", "memory", "factory", "goal")
+                 "call_when", "handoff", "reporting", "agent_name", "memory", "factory", "goal", "agent_type")
 SKILL_FIELDS = ("uses_skills", "only_skills", "deny_skills")
 
 
@@ -173,7 +173,7 @@ def validate_entry(team, entry, root, where):
             _check_strings(entry[key], f"{where}.{key}")
     if "agy_allow" in entry:
         _check_allow(entry["agy_allow"], f"{where}.agy_allow")
-    for key in ("writes", "mcps"):
+    for key in ("writes", "mcps", "factory_skills"):
         if key in entry:
             _check_strings(entry[key], f"{where}.{key}", allow_one=False)
     cwd = entry.get("cwd")

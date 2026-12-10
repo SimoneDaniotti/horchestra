@@ -188,7 +188,7 @@ class FactoryModuleTest(unittest.TestCase):
         write(skill, "differs")
         factory.import_role(self.path, folder, "odd", {"role": "odd"})
         self.assertEqual(factory.skill_names(os.path.join(self.path, "roles", "odd")), ["stats"])
-        self.assertIn("Skills: stats", factory.catalog(self.path))
+        self.assertIn("Usual skills: stats", factory.catalog(self.path))
         write(skill, "shared")
         factory.import_role(self.path, folder, "odd", {"role": "odd"})
         self.assertEqual(factory.skill_names(os.path.join(self.path, "roles", "odd")), [])
